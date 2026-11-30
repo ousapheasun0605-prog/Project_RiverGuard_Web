@@ -102,12 +102,18 @@ export function AttitudePanel({ t }) {
       <div className="panel-heading">
         <div>
           <h2>Compass &amp; level</h2>
-          <p>HMC5883L heading · MPU6050 roll / pitch</p>
+          <p>{t.cmpChip || "HMC5883L"} heading · MPU6050 roll / pitch{t.bmp ? " · BMP180" : ""}</p>
         </div>
       </div>
       <div className="attitude-grid">
         <CompassBlock t={t} />
         <LevelBlock t={t} />
+      </div>
+      <div className="sensor-strip">
+        <div><span>Compass chip</span><strong>{t.cmp ? t.cmpChip || "OK" : "Missing"}</strong></div>
+        <div><span>MPU6050</span><strong className={t.mpu === false ? "warn-text" : ""}>{t.mpu === false ? "Missing" : t.mpu ? "OK" : "—"}</strong></div>
+        <div><span>Temp (BMP180)</span><strong>{t.bmp && num(t.tC) !== null ? `${t.tC.toFixed(1)} °C` : "—"}</strong></div>
+        <div><span>Pressure</span><strong>{t.bmp && num(t.hPa) !== null ? `${t.hPa.toFixed(1)} hPa` : "—"}</strong></div>
       </div>
     </article>
   );

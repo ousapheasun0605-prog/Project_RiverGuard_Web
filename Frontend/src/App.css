@@ -496,7 +496,7 @@
 
 .legend-line {
   width: 16px;
-  border-top: 2px dashed #2f76a8;
+  border-top: 3px solid #e0457b;
 }
 
 .map-coordinate {

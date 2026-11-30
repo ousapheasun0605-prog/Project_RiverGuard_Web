@@ -460,3 +460,10 @@
 .control-page .side-col > .sensor-panel:last-child .attitude-grid { flex: 1; align-items: center; }
 .control-page .side-col > .link-panel:last-child .link-grid { flex: 1; align-content: center; }
 .control-page .side-col > .sensor-panel:last-child .sensor-dial { width: 112px; height: 112px; }
+
+/* GY-87 / GY-271 status row under the compass & level dials */
+.sensor-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid #e3edf3; }
+.sensor-strip div { display: flex; flex-direction: column; min-width: 0; }
+.sensor-strip span { font-size: 9px; color: #64849b; text-transform: uppercase; letter-spacing: 0.04em; }
+.sensor-strip strong { font-size: 12px; color: #244e6a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 600px) { .sensor-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

@@ -5,13 +5,31 @@ import { wsUrl } from "./api";
 const BoatContext = createContext(null);
 const TRAIL_MAX = 600;
 const ONLINE_TIMEOUT_MS = 20000;
+const TRAIL_MIN_STEP_M = 1.5; // ignore GPS jitter smaller than this
+const TRAIL_KEY = "rg-trail";
+
+const loadTrail = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(TRAIL_KEY));
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+};
+
+const metersBetween = ([a1, o1], [a2, o2]) => {
+  const k = Math.PI / 180;
+  const x = (o2 - o1) * k * Math.cos(((a1 + a2) / 2) * k);
+  const y = (a2 - a1) * k;
+  return Math.hypot(x, y) * 6371000;
+};
 
 export function BoatProvider({ children }) {
   const [connected, setConnected] = useState(false);
   const [telemetry, setTelemetry] = useState(null);
   const [lastSeenAt, setLastSeenAt] = useState(null);
   const [log, setLog] = useState([]);
-  const [trail, setTrail] = useState([]);
+  const [trail, setTrail] = useState(loadTrail);
   const [missionEvent, setMissionEvent] = useState(null);
   const [lastError, setLastError] = useState(null);
   const [now, setNow] = useState(() => Date.now());
@@ -45,8 +63,12 @@ export function BoatProvider({ children }) {
         } else if (type === "telemetry") {
           setTelemetry(data);
           setLastSeenAt(Date.now());
-          if (data.fix && Number.isFinite(data.lat) && Number.isFinite(data.lon)) {
-            setTrail((t) => [...t.slice(-TRAIL_MAX + 1), [data.lat, data.lon]]);
+          if (data.fix && Number.isFinite(data.lat) && Number.isFinite(data.lon) && (data.lat !== 0 || data.lon !== 0)) {
+            const point = [data.lat, data.lon];
+            setTrail((t) => {
+              if (t.length && metersBetween(t[t.length - 1], point) < TRAIL_MIN_STEP_M) return t;
+              return [...t.slice(-TRAIL_MAX + 1), point];
+            });
           }
         } else if (type === "log") {
           setLog((l) => [data, ...l].slice(0, 100));
@@ -76,6 +98,15 @@ export function BoatProvider({ children }) {
     socket.send(JSON.stringify({ type: "control", command, ...args }));
     return true;
   }, []);
+
+  // Keep the trail across page reloads.
+  useEffect(() => {
+    try {
+      localStorage.setItem(TRAIL_KEY, JSON.stringify(trail));
+    } catch {
+      /* storage blocked: trail just won't survive reload */
+    }
+  }, [trail]);
 
   const online = Boolean(lastSeenAt) && now - lastSeenAt < ONLINE_TIMEOUT_MS;
 

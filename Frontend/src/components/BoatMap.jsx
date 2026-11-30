@@ -90,7 +90,13 @@ export default function BoatMap({
       <FollowBoat position={position} follow={follow} />
 
       {trail.length > 1 && (
-        <Polyline positions={trail} pathOptions={{ color: "#2f76a8", weight: 3, opacity: 0.7 }} />
+        <>
+          <Polyline positions={trail} pathOptions={{ color: "#ffffff", weight: 7, opacity: 0.8 }} />
+          <Polyline positions={trail} pathOptions={{ color: "#e0457b", weight: 4, opacity: 0.95 }} />
+          <CircleMarker center={trail[0]} radius={5} pathOptions={{ color: "#fff", weight: 2, fillColor: "#e0457b", fillOpacity: 1 }}>
+            <Tooltip>Trail start</Tooltip>
+          </CircleMarker>
+        </>
       )}
 
       {home && (
