@@ -34,3 +34,5 @@ Backend/reconnect_test.json
 Backend/robot_online.json
 Backend/status.json
 Backend/telemetry.json
+# Firmware secrets (Wi-Fi / APN / MQTT). Commit config.example.h instead
+firmware/riverguard_boat_esp32/config.h

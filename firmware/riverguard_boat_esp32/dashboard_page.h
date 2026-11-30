@@ -1,0 +1,109 @@
+// RiverGuard boat: the ESP32's own Wi-Fi dashboard (http://<boat-ip>/ or http://192.168.4.1 on its hotspot).
+// Rewritten 2026-11-30 (original not available). Talks to /status (JSON) and /cmd?c=... of the firmware.
+// The team web dashboard (4G / MQTT) is separate; this page is for bench tests and close range.
+#ifndef RIVERGUARD_DASHBOARD_PAGE_H
+#define RIVERGUARD_DASHBOARD_PAGE_H
+
+const char PAGE[] PROGMEM = R"HTML(<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RiverGuard boat</title>
+<style>
+:root{--bg:#0f1720;--card:#18222e;--line:#2a3746;--txt:#e6edf3;--dim:#8b9bb0;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--acc:#58a6ff}
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--txt)}
+header{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)}
+header h1{font-size:17px;margin:0;flex:1}.pill{padding:3px 10px;border-radius:99px;background:var(--line);font-weight:600}
+main{display:grid;gap:12px;padding:12px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+.card h2{font-size:13px;margin:0 0 8px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px}.kv span:nth-child(odd){color:var(--dim)}
+button{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:#223042;color:var(--txt);cursor:pointer}
+button:active{transform:scale(.97)}.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+#stop{width:100%;padding:16px;font-size:20px;font-weight:700;background:var(--bad);border:0}
+#pick{background:#1f6f3a}.pad{display:grid;grid-template-columns:repeat(3,64px);gap:6px;justify-content:center;margin-top:8px}
+.pad button{height:56px;font-size:20px;touch-action:none}input{font:inherit;width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:#0b1118;color:var(--txt)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}#msg{margin-top:8px;color:var(--warn);min-height:1.2em}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}small{color:var(--dim)}
+</style></head><body>
+<header><h1>RiverGuard boat</h1><span id="mode" class="pill">...</span><span id="conn" class="pill">offline</span></header>
+<main>
+<section class="card"><h2>Control</h2>
+<button id="stop" onclick="cmd('stop')">STOP (Esc)</button>
+<div class="pad">
+<span></span><button data-l="1" data-r="1">&#9650;</button><span></span>
+<button data-l="-1" data-r="1">&#9664;</button><button onclick="cmd('stop')">&#9632;</button><button data-l="1" data-r="-1">&#9654;</button>
+<span></span><button data-l="-1" data-r="-1">&#9660;</button><span></span>
+</div>
+<label><small>Drive power <b id="pv">40</b>% (of MAX_PCT). Keys: W A S D / arrows</small>
+<input id="pw" type="range" min="10" max="100" value="40" oninput="pv.textContent=this.value"></label>
+<div class="row"><button id="pick" onclick="cmd('pick')">PICK: follow trash (Pi)</button></div>
+<div id="msg"></div>
+</section>
+
+<section class="card"><h2>Trip A &rarr; B &rarr; A</h2>
+<div class="row"><button onclick="cmd('home')">Set home A here</button><button onclick="cmd('go')">Go to B</button><button onclick="cmd('rth')">Return home</button></div>
+<div class="grid2" style="margin-top:8px"><input id="lat" placeholder="B latitude"><input id="lon" placeholder="B longitude"></div>
+<div class="row"><button onclick="setB()">Set target B</button></div>
+<div class="grid2" style="margin-top:8px">
+<label><small>Auto speed %</small><input id="spd" type="number" min="10" max="50" value="30"></label>
+<label><small>Wait at B (min)</small><input id="wt" type="number" min="0" max="30" value="5"></label></div>
+<div class="row"><button onclick="q('speed','p',spd.value)">Set speed</button><button onclick="q('wait','m',wt.value)">Set wait</button>
+<button onclick="cmd('calh')">Compass cal (by hand)</button><button onclick="cmd('cals')">Compass cal (spin)</button></div>
+</section>
+
+<section class="card"><h2>Raspberry Pi detector</h2><div class="kv" id="pi"></div></section>
+<section class="card"><h2>Boat</h2><div class="kv" id="boat"></div></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+function show(t){$('msg').textContent=t||''}
+async function cmd(c,extra){
+  try{const r=await fetch('/cmd?c='+encodeURIComponent(c)+(extra||''));show(await r.text())}
+  catch(e){show('No connection to the boat')}
+}
+function q(c,k,v){cmd(c,'&'+k+'='+encodeURIComponent(v))}
+function setB(){cmd('target','&lat='+encodeURIComponent($('lat').value)+'&lon='+encodeURIComponent($('lon').value))}
+
+// manual drive: send "drive" every 250 ms while held (firmware stops by itself 1 s after the last one)
+let held=null,timer=null;
+function driveTick(){if(!held)return;const p=+$('pw').value;
+  fetch('/cmd?c=drive&l='+Math.round(held[0]*p)+'&r='+Math.round(held[1]*p)).catch(()=>{})}
+function startDrive(l,r){held=[l,r];driveTick();clearInterval(timer);timer=setInterval(driveTick,250)}
+function endDrive(){if(!held)return;held=null;clearInterval(timer);fetch('/cmd?c=drive&l=0&r=0').catch(()=>{})}
+document.querySelectorAll('.pad button[data-l]').forEach(b=>{
+  b.addEventListener('pointerdown',e=>{e.preventDefault();startDrive(+b.dataset.l,+b.dataset.r)});
+  ['pointerup','pointerleave','pointercancel'].forEach(ev=>b.addEventListener(ev,endDrive));
+});
+const keys={w:[1,1],arrowup:[1,1],s:[-1,-1],arrowdown:[-1,-1],a:[-1,1],arrowleft:[-1,1],d:[1,-1],arrowright:[1,-1]};
+addEventListener('keydown',e=>{const k=e.key.toLowerCase();
+  if(k==='escape'){endDrive();cmd('stop');return}
+  if(keys[k]&&!e.repeat&&e.target.tagName!=='INPUT'){e.preventDefault();startDrive(...keys[k])}});
+addEventListener('keyup',e=>{if(keys[e.key.toLowerCase()])endDrive()});
+addEventListener('blur',endDrive);
+
+function kv(el,rows){el.innerHTML=rows.map(([k,v,c])=>'<span>'+k+'</span><span class="'+(c||'')+'">'+v+'</span>').join('')}
+async function poll(){
+  try{
+    const s=await (await fetch('/status',{cache:'no-store'})).json();
+    $('conn').textContent='online';$('conn').className='pill ok';
+    $('mode').textContent=s.mode+(s.act?' - '+s.act:'');
+    if(s.msg&&!$('msg').dataset.lock)show(s.msg);
+    const piC=s.pi==='ok'?'ok':s.pi==='lost'?'bad':'warn';
+    kv($('pi'),[
+      ['Link',s.pi,piC],['Status',s.pst,s.pst==='ok'?'ok':(s.pst==='blocked'||s.pst==='cam'||s.pst==='stop')?'bad':''],
+      ['Bearing',s.pst==='ok'?s.pbrg.toFixed(1)+'° (+ = right)':'-'],['Frame age',s.page>=0?s.page+' ms':'-'],
+      ['Steer error',s.mode==='PICK'?s.perr+'°':'-']]);
+    kv($('boat'),[
+      ['GPS',s.fix?'fix, '+s.sats+' sats':'no fix ('+s.sats+' sats)',s.fix?'ok':'bad'],
+      ['Position',s.lat.toFixed(6)+', '+s.lon.toFixed(6)],['Speed',s.spd.toFixed(1)+' km/h'],
+      ['Heading',s.hdg+'°'+(s.cal?'':' (compass NOT calibrated)'),s.cal?'':'warn'],
+      [s.batP>=0?'Battery':'5 V rail',s.ina?s.v.toFixed(2)+' V, '+s.a.toFixed(2)+' A'+(s.batP>=0?' ('+s.batP+'%)':''):'no INA219',s.batP>=0&&s.batP<25?'bad':''],
+      ['Motors','L '+s.l+'%  R '+s.r+'%'],['4G',s.lte+(s.csq>=0?' (csq '+s.csq+')':'')],
+      ['Home A',s.home?s.hlat.toFixed(6)+', '+s.hlon.toFixed(6):'not set',s.home?'':'warn'],
+      ['Target B',s.tgt?s.tlat.toFixed(6)+', '+s.tlon.toFixed(6):'not set'],
+      ['To goal',s.dist>=0?s.dist.toFixed(0)+' m':'-'],['Up',s.up+' s']]);
+  }catch(e){$('conn').textContent='offline';$('conn').className='pill bad'}
+}
+setInterval(poll,1000);poll();
+</script></body></html>)HTML";
+
+#endif  // RIVERGUARD_DASHBOARD_PAGE_H
