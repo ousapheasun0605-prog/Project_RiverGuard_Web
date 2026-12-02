@@ -120,7 +120,30 @@ const char* lteName[] = {"off", "booting", "4G ok, no MQTT", "MQTT up"};
 void command(const String& c, const String& a1, const String& a2);
 
 // ======================= helpers =======================
-void say(const String& s) { lastMsg = s; Serial.println(">> " + s); }
+// lastMsg goes into the status JSON (page, 4G, Pi): never let quotes, backslashes or control characters in.
+void say(const String& s) {
+  String m = s;
+  for (unsigned i = 0; i < m.length(); i++) {
+    char ch = m[i];
+    if (ch == '"') m.setCharAt(i, '\'');
+    else if (ch == '\\' || (unsigned char)ch < 32) m.setCharAt(i, ' ');
+  }
+  if (m.length() > 80) m = m.substring(0, 80);
+  lastMsg = m;
+  Serial.println(">> " + m);
+}
+
+// A typed USB command only has letters, digits, spaces, '.', '-' (e.g. "drive -40 40", "target 11.55 104.92").
+// Anything else on the USB line (the firmware's own output echoed back by the Pi at boot, half lines) is ignored,
+// so a scrap like "go / rth ..." from the startup text can never start a trip.
+bool plainCommandLine(const char* s) {
+  int n = 0;
+  for (; s[n]; n++) {
+    char ch = s[n];
+    if (!(isalnum((unsigned char)ch) || ch == ' ' || ch == '.' || ch == '-')) return false;
+  }
+  return n > 0 && n <= 40;
+}
 float wrap360(float d) { while (d < 0) d += 360; while (d >= 360) d -= 360; return d; }
 float wrap180(float d) { d = wrap360(d); return d > 180 ? d - 360 : d; }
 bool fixOk() { return gps.location.isValid() && gps.location.age() < 2000; }
@@ -353,7 +376,8 @@ void readSerial() {
       if (lineLen && !lineOverflow) {
         lineBuf[lineLen] = 0;
         if (lineBuf[0] == '{') { if (PI_LINK_ENABLED) piHandleLine(lineBuf); }
-        else textCommand(lineBuf);
+        else if (plainCommandLine(lineBuf)) textCommand(lineBuf);
+        else piBad++;                                   // echo / noise: ignored
       }
       lineLen = 0;
       lineOverflow = false;
@@ -563,14 +587,40 @@ void startWifi() {
     Serial.printf("\nDashboard: http://%s  or  http://%s.local\n", ipStr, MDNS_NAME);
   }
   else {
-    WiFi.mode(WIFI_AP); WiFi.softAP(AP_SSID, AP_PASS); strcpy(ipStr, "192.168.4.1");
+    // Own hotspot as a backup, and keep trying WIFI_SSID in the background (wifiRetry() in loop):
+    // an iPhone hotspot is often invisible to new devices until its settings screen is opened.
+    WiFi.mode(strlen(WIFI_SSID) ? WIFI_AP_STA : WIFI_AP);
+    WiFi.softAP(AP_SSID, AP_PASS);
+    strcpy(ipStr, "192.168.4.1");
     Serial.printf("\nHotspot not found. Join Wi-Fi \"%s\" (pass %s), open http://192.168.4.1\n", AP_SSID, AP_PASS);
+    if (strlen(WIFI_SSID)) { WiFi.begin(WIFI_SSID, WIFI_PASS); Serial.println("Still trying the hotspot every 30 s"); }
   }
   if (MDNS.begin(MDNS_NAME)) MDNS.addService("http", "tcp", 80);   // http://riverguard-boat.local
   server.on("/", []() { server.send_P(200, "text/html", PAGE); });
   server.on("/cmd", handleCmd);
   server.on("/status", handleStatus);
   server.begin();
+}
+
+// Rejoin WIFI_SSID if it was not there at boot or got lost; keep ipStr current (it goes to the Pi and the page).
+void wifiRetry() {
+  static unsigned long lastTry = 0;
+  static bool wasUp = false;
+  if (!strlen(WIFI_SSID)) return;
+  bool up = WiFi.status() == WL_CONNECTED;
+  if (up && !wasUp) {
+    WiFi.localIP().toString().toCharArray(ipStr, sizeof ipStr);
+    Serial.printf("Wi-Fi joined: dashboard http://%s  or  http://%s.local\n", ipStr, MDNS_NAME);
+  }
+  if (!up && wasUp) {
+    strcpy(ipStr, (WiFi.getMode() & WIFI_AP) ? "192.168.4.1" : "-");
+    Serial.println("Wi-Fi lost, retrying");
+  }
+  wasUp = up;
+  if (!up && millis() - lastTry > 30000) {
+    lastTry = millis();
+    WiFi.begin(WIFI_SSID, WIFI_PASS);   // non-blocking
+  }
 }
 #endif
 
@@ -718,6 +768,7 @@ void setup() {
 void loop() {
 #if USE_WIFI
   server.handleClient();
+  wifiRetry();
 #endif
   while (Serial1.available()) gps.encode(Serial1.read());
   if (fixOk()) lastFixMs = millis();

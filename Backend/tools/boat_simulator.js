@@ -28,6 +28,9 @@ const s = {
   manL: 0, manR: 0, lastManual: 0,
   msg: "Simulator ready",
   start: Date.now(),
+  // PICK mode: fake floating trash and a fake Pi detector (camera 100 deg wide, sees 25 m)
+  trash: [],
+  pi: { st: "none", brg: 0, err: 0 },
 };
 
 const say = (m) => { s.msg = m; console.log("BOAT:", m); };
@@ -67,6 +70,16 @@ function command(line) {
   }
   else if (c === "calh" || c === "cals") { s.mode = c === "calh" ? "CAL_HAND" : "CAL_SPIN"; s.calEnd = Date.now() + 5000; say("CAL started (sim 5 s)"); }
   else if (c === "speed") { s.cruise = Math.max(10, Math.min(MAX_PCT, parseInt(a1, 10) || 30)); say(`Auto speed ${s.cruise}%`); }
+  else if (c === "pick") {
+    if (s.mode === "CAL_HAND" || s.mode === "CAL_SPIN") return;
+    // scatter 5 pieces of trash 6-20 m around the boat
+    s.trash = Array.from({ length: 5 }, () => {
+      const d = 6 + Math.random() * 14, a = toRad(Math.random() * 360);
+      return { lat: s.lat + (d * Math.cos(a)) / 111320, lon: s.lon + (d * Math.sin(a)) / (111320 * Math.cos(toRad(s.lat))) };
+    });
+    s.collected = 0;
+    s.mode = "PICK"; say("PICK: following Pi targets (sim: 5 pieces of trash nearby)");
+  }
   else if (c === "wait") { s.waitMin = Math.max(0, Math.min(30, parseInt(a1, 10) || 0)); say(`Wait at B ${s.waitMin} min`); }
   else if (c) say(`Unknown command: ${c}`);
 }
@@ -100,6 +113,29 @@ function physics(dt) {
   } else if (s.mode === "RETURN_HOME") {
     goal = steer(s.hlat, s.hlon);
     if (goal.d < 4) { s.mode = "HOLD"; say("Home reached - HOLD"); }
+  } else if (s.mode === "PICK") {
+    // fake Pi: nearest trash inside the camera view (+-50 deg, 25 m)
+    s.trash = s.trash.filter((p) => {
+      if (dist(s.lat, s.lon, p.lat, p.lon) < 1.5) { s.collected += 1; say(`Trash collected (${s.collected})`); return false; }
+      return true;
+    });
+    let best = null;
+    for (const p of s.trash) {
+      const d = dist(s.lat, s.lon, p.lat, p.lon);
+      const rel = ((bearing(s.lat, s.lon, p.lat, p.lon) - s.hdg + 540) % 360) - 180;
+      if (d < 25 && Math.abs(rel) < 50 && (!best || d < best.d)) best = { d, rel };
+    }
+    if (best) {
+      const PICK_PCT = 20;
+      const turn = Math.max(-PICK_PCT, Math.min(PICK_PCT, best.rel * 0.8));
+      const thr = Math.abs(best.rel) > 30 ? 0 : PICK_PCT;
+      s.l = Math.round(thr + turn); s.r = Math.round(thr - turn);
+      s.pi = { st: "ok", brg: best.rel, err: best.rel };
+    } else {
+      s.l = s.r = 0;
+      s.pi = { st: "none", brg: 0, err: 0 };
+      if (!s.trash.length) { s.mode = "HOLD"; say("PICK: all trash collected - holding (sim)"); }
+    }
   } else if (s.mode === "CAL_HAND" || s.mode === "CAL_SPIN") {
     s.l = 20; s.r = -20;
     if (Date.now() > s.calEnd) { s.mode = "IDLE"; s.cal = true; say("Compass calibrated"); }
@@ -135,6 +171,9 @@ function status() {
     wait: s.mode === "WAIT_AT_B" ? Math.max(0, Math.round((s.waitUntil - Date.now()) / 1000)) : 0,
     waitMin: s.waitMin, speed: s.cruise, l: s.l, r: s.r,
     up: Math.round((Date.now() - s.start) / 1000), msg: s.msg,
+    // Pi detector link, same fields as the real firmware (pi: off/none/ok/lost)
+    pi: "ok", pst: s.mode === "PICK" ? s.pi.st : "none",
+    pbrg: Number(s.pi.brg.toFixed(1)), page: 300, perr: Math.round(s.pi.err),
   };
 }
 

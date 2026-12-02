@@ -121,7 +121,7 @@ const syncMissionWithMode = async (mode) => {
     if (mode === "HOLD") {
       return finishMission(active, "COMPLETED", "Trip finished, boat holding at home");
     }
-    if (mode === "IDLE" || mode === "MANUAL") {
+    if (mode === "IDLE" || mode === "MANUAL" || mode === "PICK") {
       return finishMission(active, "STOPPED", `Trip ended (boat mode ${mode})`);
     }
     return active;
@@ -215,6 +215,7 @@ export const buildCommandText = (command, args = {}) => {
     case "rth":
     case "calh":
     case "cals":
+    case "pick": // follow the trash the Raspberry Pi detector sees (firmware PICK mode)
       return c;
     case "drive": {
       const { l, r } = args;

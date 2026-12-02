@@ -7,6 +7,7 @@ import {
   OctagonX,
   Play,
   RotateCcw,
+  Target,
   Trash2,
   Undo2,
 } from "lucide-react";
@@ -84,7 +85,29 @@ export default function Control() {
     setPending(null);
   };
 
-  const lowBattery = t.ina && typeof t.batP === "number" && t.batP < 25;
+  const lowBattery = t.ina && typeof t.batP === "number" && t.batP >= 0 && t.batP < 25;
+  // batP = -1: the INA219 measures the 5 V rail, not the battery (firmware INA_ON_BATTERY 0)
+  const powerText = !t.ina
+    ? "no INA219"
+    : typeof t.batP === "number" && t.batP >= 0
+      ? `${fmt(t.v, 2, " V")} · ${t.batP}%`
+      : `${fmt(t.v, 2, " V")} (5 V rail)`;
+  // Raspberry Pi detector link (firmware fields pi / pst / pbrg / page)
+  const piText = !t.pi
+    ? "—"
+    : t.pi === "ok"
+      ? t.pst === "ok"
+        ? `target ${Math.abs(t.pbrg).toFixed(0)}° ${t.pbrg >= 0 ? "right" : "left"}`
+        : t.pst === "blocked"
+          ? "camera blocked"
+          : t.pst === "cam"
+            ? "camera error"
+            : "no target"
+      : t.pi === "lost"
+        ? "link lost"
+        : t.pi === "off"
+          ? "disabled"
+          : "not connected";
 
   return (
     <div className="control-page">
@@ -201,6 +224,20 @@ export default function Control() {
               <button type="button" className="small-button secondary" onClick={() => cmd("wait", { value: waitMin }, `Wait ${waitMin} min`)}>Set</button>
             </div>
             <div className="gps-buttons two">
+              <button
+                type="button"
+                className="small-button primary"
+                onClick={() => cmd("pick", {}, "PICK: follow trash")}
+                disabled={t.pi != null && t.pi !== "ok"}
+                title="Steer toward the trash the Raspberry Pi camera sees. Stop / drive / Go / Return leave PICK."
+              >
+                <Target size={13} /> PICK (follow trash)
+              </button>
+              <span className="pick-status" title="Raspberry Pi detector">
+                Pi: {piText}
+              </span>
+            </div>
+            <div className="gps-buttons two">
               <button type="button" className="small-button secondary" onClick={() => cmd("calh", {}, "Calibrate by hand")} title="Turn the boat 2-3 full circles in 20 s">
                 <Compass size={13} /> Cal. hand
               </button>
@@ -235,7 +272,7 @@ export default function Control() {
           <Stat label="Speed" value={fmt(t.spd, 1, " km/h")} />
           <Stat label="Heading" value={fmt(t.hdg, 0, "°")} />
           <Stat label="Compass" value={t.cmp ? (t.cal ? "OK, calibrated" : "not calibrated") : "missing"} warn={!t.cal} />
-          <Stat label="Battery" value={t.ina ? `${fmt(t.v, 2, " V")} · ${t.batP}%` : "no INA219"} warn={lowBattery} />
+          <Stat label={t.batP >= 0 ? "Battery" : "Power"} value={powerText} warn={lowBattery} />
           <Stat label="Current" value={t.ina ? fmt(t.a, 2, " A") : "—"} />
           <Stat label="4G" value={t.lte ? `${t.lte} · CSQ ${t.csq}` : "—"} />
           <Stat label="Network" value={t.net ? [t.net, t.band, t.oper].filter(Boolean).join(" · ") : "—"} />
@@ -246,6 +283,8 @@ export default function Control() {
           <Stat label="Auto speed" value={t.speed != null ? `${t.speed}%` : "—"} />
           <Stat label="Wait left" value={t.wait ? `${t.wait} s` : "—"} />
           <Stat label="Roll / pitch" value={t.roll != null ? `${fmt(t.roll)}° / ${fmt(t.pitch)}°` : "—"} />
+          <Stat label="Pi detector" value={piText} warn={t.pi === "lost"} />
+          <Stat label="Pi frame age" value={t.pi === "ok" && t.page >= 0 ? `${t.page} ms` : "—"} warn={t.page > 800} />
           <Stat label="Uptime" value={t.up != null ? `${Math.floor(t.up / 60)} min` : "—"} />
         </div>
       </section>
