@@ -43,6 +43,7 @@
 #include "dashboard_page.h"
 
 #define HMC_ADDR 0x1E
+#define QMC_ADDR 0x0D            // QMC5883L: the chip on most GY-271 / HW-290 boards sold today
 #define MPU_ADDR 0x68
 #define INA_ADDR 0x40
 
@@ -185,7 +186,8 @@ bool present(uint8_t a) { Wire.beginTransmission(a); return Wire.endTransmission
 const char* i2cName(uint8_t a) {
   switch (a) {
     case 0x1E: return "HMC5883L compass";
-    case 0x0D: return "QMC5883L compass (common on GY-271, not supported yet)";
+    case 0x0D: return "QMC5883L compass";
+    case 0x77: return "BMP180 pressure (HW-290, not used)";
     case 0x68: case 0x69: return "MPU6050";
     case 0x40: case 0x41: case 0x44: case 0x45: return "INA219";
     default: return "?";
@@ -224,11 +226,33 @@ void i2cDiag(bool all) {
   say("I2C scan done - press RST to restart cleanly");
 }
 
+uint8_t compassChip = 0;   // HMC_ADDR, QMC_ADDR or 0 (none found)
+
+// HW-290 / GY-87: the compass hangs behind the MPU6050 and is only visible on the bus with the MPU in
+// "bypass" mode (USER_CTRL I2C master off, INT_PIN_CFG bypass on). Harmless with separate boards.
+void compassSetup() {
+  if (mpuOk) { wr(MPU_ADDR, 0x6A, 0x00); wr(MPU_ADDR, 0x37, 0x02); delay(10); }
+  if (present(HMC_ADDR)) {
+    compassChip = HMC_ADDR;
+    wr(HMC_ADDR, 0x00, 0x70); wr(HMC_ADDR, 0x01, 0x20); wr(HMC_ADDR, 0x02, 0x00);
+  } else if (present(QMC_ADDR)) {
+    compassChip = QMC_ADDR;
+    wr(QMC_ADDR, 0x0B, 0x01);   // SET/RESET period
+    wr(QMC_ADDR, 0x09, 0x1D);   // continuous, 200 Hz, 8 gauss, oversampling 512
+  } else compassChip = 0;
+  compassOk = compassChip != 0;
+}
+
 void readCompass() {
   uint8_t b[6];
-  if (!rd(HMC_ADDR, 0x03, b, 6)) { compassOk = false; return; }
-  mx = (b[0] << 8) | b[1];  mz = (b[2] << 8) | b[3];  my = (b[4] << 8) | b[5];   // X, Z, Y order
-  if (mx == -4096 || my == -4096) { compassOk = false; return; }
+  if (compassChip == QMC_ADDR) {                       // QMC5883L: X, Y, Z little-endian from 0x00
+    if (!rd(QMC_ADDR, 0x00, b, 6)) { compassOk = false; return; }
+    mx = (int16_t)((b[1] << 8) | b[0]);  my = (int16_t)((b[3] << 8) | b[2]);  mz = (int16_t)((b[5] << 8) | b[4]);
+  } else {                                             // HMC5883L: X, Z, Y big-endian from 0x03
+    if (!compassChip || !rd(HMC_ADDR, 0x03, b, 6)) { compassOk = false; return; }
+    mx = (b[0] << 8) | b[1];  mz = (b[2] << 8) | b[3];  my = (b[4] << 8) | b[5];
+    if (mx == -4096 || my == -4096) { compassOk = false; return; }
+  }
   compassOk = true;
   if (mode == CAL_HAND || mode == CAL_SPIN) {
     xMin = min(xMin, mx); xMax = max(xMax, mx); yMin = min(yMin, my); yMax = max(yMax, my);
@@ -675,7 +699,10 @@ bool lteNetwork() {
   return at("AT+CGPADDR=1", "+CGPADDR: 1,", 3000);
 }
 bool mqttConnect() {
-  at("AT+CMQTTDISC=0,60", "OK", 2000); at("AT+CMQTTREL=0", "OK", 2000); at("AT+CMQTTSTOP", "OK", 2000);
+  // Clean up a session the module may still hold (it keeps power when only the ESP32 resets).
+  // CMQTTSTOP answers "OK" first and "+CMQTTSTOP: 0" when really stopped: wait for that, or START fails.
+  at("AT+CMQTTDISC=0,60", "+CMQTTDISC", 3000); at("AT+CMQTTREL=0", "OK", 2000); at("AT+CMQTTSTOP", "+CMQTTSTOP", 5000);
+  vTaskDelay(pdMS_TO_TICKS(500));
   if (!at("AT+CMQTTSTART", "+CMQTTSTART: 0", 8000)) return false;
   if (!at(String("AT+CMQTTACCQ=0,\"") + MQTT_ID + "\",0", "OK", 3000)) return false;
   if (!at(String("AT+CMQTTCONNECT=0,\"") + MQTT_BROKER + "\",60,1", "+CMQTTCONNECT: 0,0", 15000)) return false;
@@ -713,7 +740,18 @@ void lteTask(void*) {
     if (!mqttUp) {
       mqttUp = mqttConnect();
       Serial.println(mqttUp ? "4G: MQTT connected" : "4G: MQTT failed, retry in 10 s");
-      if (!mqttUp) { if (++fails >= 3) { net = false; fails = 0; } lteStage = 2; vTaskDelay(pdMS_TO_TICKS(10000)); continue; }
+      if (!mqttUp) {
+        if (++fails >= 3) {
+          // stuck: restart the module itself (clears any old MQTT / data session), then start over
+          Serial.println("4G: MQTT failed 3x, restarting the 4G module");
+          at("AT+CRESET", "OK", 3000);
+          lteStage = 1;
+          vTaskDelay(pdMS_TO_TICKS(25000));
+          net = false; fails = 0;
+          continue;
+        }
+        lteStage = 2; vTaskDelay(pdMS_TO_TICKS(10000)); continue;
+      }
       fails = 0; lteStage = 3;
     }
     at("", "\x01", 100);                             // just read incoming lines (commands)
@@ -744,11 +782,12 @@ void setup() {
   Serial1.begin(9600, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
 
   Wire.begin(PIN_SDA, PIN_SCL, 100000);
-  compassOk = present(HMC_ADDR); mpuOk = present(MPU_ADDR); inaOk = present(INA_ADDR);
-  Serial.printf("HMC5883L 0x1E: %s | MPU6050 0x68: %s | INA219 0x40: %s\n",
-                compassOk ? "OK" : "NOT FOUND", mpuOk ? "OK" : "not found", inaOk ? "OK" : "not found");
-  wr(HMC_ADDR, 0x00, 0x70); wr(HMC_ADDR, 0x01, 0x20); wr(HMC_ADDR, 0x02, 0x00);
+  mpuOk = present(MPU_ADDR); inaOk = present(INA_ADDR);
   if (mpuOk) { wr(MPU_ADDR, 0x6B, 0x00); wr(MPU_ADDR, 0x1C, 0x00); wr(MPU_ADDR, 0x1A, 0x03); }
+  compassSetup();
+  Serial.printf("Compass: %s | MPU6050 0x68: %s | INA219 0x40: %s\n",
+                compassChip == HMC_ADDR ? "HMC5883L 0x1E OK" : compassChip == QMC_ADDR ? "QMC5883L 0x0D OK" : "NOT FOUND",
+                mpuOk ? "OK" : "not found", inaOk ? "OK" : "not found");
 
   prefs.begin("rg", false);
   loadSaved();

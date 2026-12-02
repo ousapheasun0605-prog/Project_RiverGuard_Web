@@ -66,7 +66,7 @@
 #define PIN_LTE_PWR  -1       // schematic: no PWRKEY wire (module powers on by itself)
 #define LTE_BAUD     115200
 #define LTE_DEBUG    0        // 1 = print every AT line on Serial (also goes to the Pi when it is connected)
-#define APN          ""       // CHECK: your SIM's APN (ask the operator)
+#define APN          "metfone"   // Metfone Cambodia (no user / password needed)
 #define MQTT_BROKER  "tcp://broker.hivemq.com:1883"   // PUBLIC broker: anyone who knows the topic can drive the boat.
                                                        // Switch to a private broker with a password before field use.
 #define MQTT_ID      "riverguard-boat-CHANGE-ME"      // must be unique on a public broker
