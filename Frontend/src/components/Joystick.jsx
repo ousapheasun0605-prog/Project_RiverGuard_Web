@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 // Touch/mouse joystick + keyboard (W A S D / arrow keys).
-// Calls onDrive(l, r) about 4 times a second while held, onRelease() when let go.
+// Calls onDrive(l, r) about 4 times a second while held, onRelease() (= stop) when let go,
+// when the page loses focus / is hidden, or when the joystick is removed.
 // Firmware stops the motors by itself if no drive command arrives for 1 s.
 const SEND_MS = 250;
 
@@ -12,8 +13,15 @@ const mix = (x, y) => {
   return [Math.round(l * 100), Math.round(r * 100)];
 };
 
-export default function Joystick({ onDrive, onRelease, disabled, power = 100 }) {
+export default function Joystick({ onDrive, onRelease, disabled, power = 100, className = "" }) {
   const padRef = useRef(null);
+  const knobRef = useRef(null);
+  // How far (px) the knob centre can move from the pad centre.
+  const travel = () => {
+    const pad = padRef.current?.getBoundingClientRect().width || 140;
+    const knob = knobRef.current?.offsetWidth || 46;
+    return Math.max(10, pad / 2 - knob / 2);
+  };
   const vec = useRef({ x: 0, y: 0, active: false });
   const keys = useRef(new Set());
   const [knob, setKnob] = useState({ x: 0, y: 0, active: false });
@@ -102,15 +110,23 @@ export default function Joystick({ onDrive, onRelease, disabled, power = 100 }) 
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
     window.addEventListener("blur", blur);
+    document.addEventListener("visibilitychange", blur);
     return () => {
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
       window.removeEventListener("blur", blur);
+      document.removeEventListener("visibilitychange", blur);
     };
   }, [disabled, release]);
 
+  // Removed while held (e.g. phone rotated): stop the boat.
+  const releaseRef = useRef(release);
+  releaseRef.current = release;
+  useEffect(() => () => releaseRef.current(), []);
+
+  const t = travel();
   return (
-    <div className={`joystick ${disabled ? "disabled" : ""}`}>
+    <div className={`joystick ${disabled ? "disabled" : ""} ${className}`}>
       <div
         ref={padRef}
         className="joystick-pad"
@@ -118,14 +134,17 @@ export default function Joystick({ onDrive, onRelease, disabled, power = 100 }) 
         onPointerMove={onPointerMove}
         onPointerUp={release}
         onPointerCancel={release}
+        onLostPointerCapture={release}
+        onContextMenu={(e) => e.preventDefault()}
         role="application"
         aria-label="Drive joystick"
       >
         <span className="joystick-label top">FWD</span>
         <span className="joystick-label bottom">REV</span>
         <div
+          ref={knobRef}
           className={`joystick-knob ${knob.active ? "active" : ""}`}
-          style={{ transform: `translate(${knob.x * 46}px, ${knob.y * 46}px)` }}
+          style={{ transform: `translate(${knob.x * t}px, ${knob.y * t}px)` }}
         />
       </div>
       <div className="joystick-readout">

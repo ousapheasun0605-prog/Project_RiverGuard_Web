@@ -1,4 +1,4 @@
-// RiverGuard - BOAT FIRMWARE, ESP32-S3 (+ optional Raspberry Pi trash detector on USB; no sonars, no servo)
+// RiverGuard - BOAT FIRMWARE, ESP32-S3 (+ optional Raspberry Pi trash detector on USB; 2 front sonars, no servo)
 // Parts: A7670G 4G, NEO-8M GPS, INA219, MPU6050, HMC5883L compass, 2x brushless ESC.
 //
 // 2026-11-30: added PICK mode (follow floating trash seen by the Pi detector) and the Pi link v2.
@@ -8,8 +8,23 @@
 //   PICK stops the motors when Pi messages stop (PI_TIMEOUT_MS) or are too old (PI_MAX_AGE_MS),
 //   and holds after PICK_LOST_HOLD_MS, MAX_PICK_MIN, too far from home, or low battery.
 //   Lines on USB that don't start with '{' are still text commands (Serial Monitor).
+// 2026-12-02: added 2 FD07-3 ultrasonic sensors, front-left + front-right (angled forward). Pins / distances below
+//   the #include "config.h" line (defaults work without changing config.h). Distances go out as "sL"/"sR" (cm).
+//   Trips + PICK: closer than SONAR_STOP_CM -> stop and turn away; closer than SONAR_SIDE_CM on one side -> steer away.
+//   MANUAL: forward is blocked closer than SONAR_STOP_CM (turning and reverse still work).
+//   Sonar not sending: trips / PICK stop the motors, MANUAL still drives (warning in "act").
+// 2026-12-03: the Pi may also use the OLD simple lines (integration/trash_follow/pi_trash_follow.py):
+//     T,<offset -100..100>,<box area %>   N (no target)   G (start PICK)   S (Pi stopping -> HOLD)
+//   They are turned into the same Pi message as JSON v2, so PICK, timeouts and sonar override work the same.
+//   Per-motor start offsets / trim (MOTOR_L_START_PCT ...) for ESCs that start at different throttle.
+//   PICK speed follows the camera detection fps: slow detector -> slower boat (no overshoot between frames).
+//   Pi reports fps as JSON "fps":5.2 or a 4th field "T,<offset>,<area>,<fps>" / "N,<fps>". No fps sent -> fixed speed.
+//   Default speed PICK_PCT, change live: "pickspeed <n>", "fpsspeed on|off" (Serial, Wi-Fi page, 4G).
+//   Pi link over JUMPER WIRES (PI_LINK_UART 1, default): Pi GPIO14 TX (pin 8) -> S3 GPIO10, Pi GPIO15 RX (pin 10) <- S3 GPIO11,
+//   GND - GND, 115200, UART0 (Serial0). Pi port /dev/serial0. USB then stays free for the Serial Monitor / typed commands.
+//   PI_LINK_UART 0 = old way, Pi on the native USB port (/dev/ttyACM0).
 // Board: Arduino "ESP32S3 Dev Module", Flash 16MB, PSRAM OPI, USB CDC On Boot: Enabled. Serial 115200.
-// Libraries (Library Manager): TinyGPSPlus, ESP32Servo (v3.x).
+// Libraries (Library Manager): TinyGPSPlus, ESP32Servo (v3.x), EspSoftwareSerial (by Dirk Kaar / Peter Lerup).
 // Pins and settings: config.h (pins from the KiCad schematic).
 //
 // MODES
@@ -19,7 +34,7 @@
 //   CAL_HAND / CAL_SPIN                 compass calibration (saved)
 //   HOLD        stopped after a trip / failsafe
 //   PICK        steer toward the trash the Pi sees (command "pick"; leave with stop / drive / go / rth)
-// NO obstacle avoidance (no sonars in this build). Watch the boat.
+// Obstacle avoidance: front-left + front-right sonars only (nothing at the sides / back). Still watch the boat.
 //
 // COMMANDS (same words from Serial Monitor, the dashboard, and 4G MQTT topic TOPIC_CMD):
 //   stop | drive <l> <r> | home | target <lat> <lon> | go | rth | calh | cals | speed <10-50> | wait <min> | pick
@@ -39,7 +54,107 @@
 #include <Preferences.h>
 #include <TinyGPSPlus.h>
 #include <ESP32Servo.h>
+#include <SoftwareSerial.h>
+#include <driver/gpio.h>   // EspSoftwareSerial: the S3's hardware UARTs are used by GPS + 4G
 #include "config.h"
+
+// ---------------- sonars (FD07-3, auto UART mode, 9600, powered 3.3 V) ----------------
+// Defaults here so an existing config.h keeps working; put the same #defines in config.h to change them.
+// Each sonar listens on BOTH of its wires (schematic TRIX + ECHO) and uses whichever one sends data,
+// so it does not matter which colour went to which pin. Serial prints "SONAR L data on GPIOx" once found.
+#ifndef USE_SONAR
+#define USE_SONAR       1     // 0 = no sonars (no avoidance, sL/sR = -1)
+#endif
+#ifndef PIN_SONAR_L_A
+#define PIN_SONAR_L_A   1     // front-left : schematic PIN1TRIX
+#define PIN_SONAR_L_B   2     //              schematic PIN2ECHO
+#define PIN_SONAR_R_A   3     // front-right: schematic PIN3TRIX
+#define PIN_SONAR_R_B   4     //              schematic PIN4ECHO
+#endif
+#ifndef SONAR_STOP_CM
+#define SONAR_STOP_CM   50    // either sonar closer than this: stop (+ turn away in trips / PICK)
+#endif
+#ifndef SONAR_SIDE_CM
+#define SONAR_SIDE_CM   80    // one side closer than this: steer away from it (trips / PICK)
+#endif
+#ifndef SONAR_TURN_PCT
+#define SONAR_TURN_PCT  30    // turn-in-place power when stopped by an obstacle
+#endif
+// Old Pi lines "T,<offset>,<area>": offset +-100 = image edge. Camera horizontal view in degrees (IMX708 wide ~100).
+#ifndef PI_V1_HFOV
+#define PI_V1_HFOV      100.0f
+#endif
+#ifndef PI_V1_AGE_MS
+#define PI_V1_AGE_MS    250   // old lines carry no frame age: assume this (detector time)
+#endif
+// Per-motor start offset + trim. START = throttle % where that motor starts turning (raise the motor that starts late).
+// TRIM = % of power for that motor (lower the stronger one if the boat drifts when going straight).
+// Per-motor ESC neutral (us). A car ESC whose stop point is not exactly 1500 creeps on its own:
+// find the value live with "neutral <left> <right>" (e.g. neutral 1470 1500), then put it here.
+// Soft start: ms per 1 % when a motor SPEEDS UP (60 -> 0 to 50 % in 3 s). Slowing down stays quick, stop is at once.
+#ifndef RAMP_UP_MS
+#define RAMP_UP_MS      60
+#endif
+#ifndef RAMP_DOWN_MS
+#define RAMP_DOWN_MS    10    // ms per 1 % when slowing down / before reversing
+#endif
+// ESC direction (2026-12-04, matches Hong's working test sketch): -1 = FORWARD is BELOW 1500 us
+// (e.g. 1300 = forward), +1 = forward above 1500. Same value for both motors so they start together.
+#ifndef MOTOR_DIR
+#define MOTOR_DIR       1
+#endif
+#ifndef MOTOR_L_DIR
+#define MOTOR_L_DIR     MOTOR_DIR   // flip only the left motor: -1
+#endif
+#ifndef MOTOR_R_DIR
+#define MOTOR_R_DIR     MOTOR_DIR   // flip only the right motor: -1
+#endif
+#ifndef MOTOR_L_NEUTRAL_US
+#define MOTOR_L_NEUTRAL_US 0     // 0 = default (1500 car ESC / 1000 forward-only)
+#endif
+#ifndef MOTOR_R_NEUTRAL_US
+#define MOTOR_R_NEUTRAL_US 0
+#endif
+#ifndef MOTOR_L_START_PCT
+#define MOTOR_L_START_PCT 0
+#endif
+#ifndef MOTOR_R_START_PCT
+#define MOTOR_R_START_PCT 0
+#endif
+#ifndef MOTOR_L_TRIM_PCT
+#define MOTOR_L_TRIM_PCT  100
+#endif
+#ifndef MOTOR_R_TRIM_PCT
+#define MOTOR_R_TRIM_PCT  100
+#endif
+// PICK speed vs camera fps (defaults; put the same #defines in config.h to change them)
+#ifndef PICK_FPS_SPEED
+#define PICK_FPS_SPEED  1      // 1 = PICK speed follows the camera fps, 0 = always PICK_PCT
+#endif
+#ifndef PICK_FPS_FULL
+#define PICK_FPS_FULL   8.0f   // at this fps or more: full PICK speed. Below: speed x fps / PICK_FPS_FULL
+#endif
+#ifndef PICK_MIN_PCT
+#define PICK_MIN_PCT    8      // never slower than this (motors may not turn below ~5-8 %)
+#endif
+#if MOTOR_L_START_PCT >= MAX_PCT || MOTOR_R_START_PCT >= MAX_PCT
+#error "MOTOR_x_START_PCT must be below MAX_PCT"
+#endif
+// Pi link port: 1 = jumper wires on UART0 (GPIO 10/11), 0 = native USB
+#ifndef PI_LINK_UART
+#define PI_LINK_UART    1
+#endif
+#ifndef PIN_PI_RX
+#define PIN_PI_RX       10    // S3 receives  <- Pi GPIO14 TXD (header pin 8)
+#endif
+#ifndef PIN_PI_TX
+#define PIN_PI_TX       11    // S3 sends     -> Pi GPIO15 RXD (header pin 10)
+#endif
+#ifndef PI_BAUD
+#define PI_BAUD         115200
+#endif
+#define SONAR_FAR       300   // FD07-3 max range: "nothing seen"
+#define SONAR_STALE_MS  500   // no reading for this long = sonar lost
 #include "dashboard_page.h"
 
 #define HMC_ADDR 0x1E
@@ -48,7 +163,7 @@
 #define INA_ADDR 0x40
 
 // ======================= types (before any function) =======================
-struct Motor { Servo esc; int cur = 0, target = 0; unsigned long neutralUntil = 0; };
+struct Motor { Servo esc; int cur = 0, target = 0; unsigned long neutralUntil = 0; float acc = 0; int startPct = 0, trimPct = 100, neutralUs = 1500; };
 enum Mode { IDLE, MANUAL, CAL_HAND, CAL_SPIN, GO_B, WAIT_B, RETURN_A, HOLD, PICK };
 const char* modeName[] = {"IDLE", "MANUAL", "CAL_HAND", "CAL_SPIN", "GO_TO_B", "WAIT_AT_B", "RETURN_HOME", "HOLD", "PICK"};
 
@@ -83,8 +198,13 @@ bool compassOk = false, compassCal = false, mpuOk = false, inaOk = false;
 float heading = 0, roll = 0, pitch = 0, inaV = 0, inaA = 0;
 
 char ipStr[16] = "-";               // boat's Wi-Fi IP, also sent to the Pi (so you can find the page)
-char lineBuf[256]; int lineLen = 0;   // 256: Pi JSON lines are ~90 chars
-bool lineOverflow = false;            // too-long line: drop everything until the next newline
+struct LineReader { char buf[256]; int len = 0; bool overflow = false; };   // 256: Pi JSON lines are ~90 chars
+LineReader usbIn, piIn;
+#if PI_LINK_UART
+#define PiPort Serial0          // UART0 on jumper wires (GPIO 10/11)
+#else
+#define PiPort Serial           // native USB
+#endif
 
 // Raspberry Pi link (see PI_LINK_V2.md)
 struct PiMsg {
@@ -96,6 +216,7 @@ struct PiMsg {
   long tid = -1;            // target id, changes when the Pi switches to another object
   float sz = 0;             // box width / frame width (NOT a distance)
   float cf = 0;             // detector confidence (uncalibrated)
+  float fps = 0;            // detection frames per second on the Pi (0 = not reported)
 };
 PiMsg pi;
 unsigned long piRxMs = 0;   // when the last valid, new message arrived
@@ -105,15 +226,28 @@ uint32_t piRx = 0, piBad = 0, piStale = 0;
 unsigned long pickLastSeenMs = 0;   // last time a usable target was steered to
 float pickLastSz = 0;               // its size, for the "coast into the net" rule
 float pickErr = 0;                  // last steering error (deg, + = right)
+int pickPct = PICK_PCT;             // PICK base speed % (command "pickspeed <n>", back to PICK_PCT at reboot)
+bool fpsSpeed = PICK_FPS_SPEED;     // command "fpsspeed on|off"
+int pickNowPct = PICK_PCT;          // speed actually used (after the fps rule), for the page / 4G
 
 // heading history, so a bearing from an older frame is corrected for the turn since then
 const int HH = 32;                  // 32 x 50 ms = 1.6 s
 float hHist[HH]; unsigned long hTime[HH]; int hIdx = 0;
 
+// sonars: index 0 = front-left, 1 = front-right; 2 listeners each (pin A and pin B)
+struct FdParser { uint8_t f[3]; int len = 0; unsigned long lastByte = 0; };
+SoftwareSerial sw[4];
+FdParser fp[4];
+const int SW_PINS[4] = {PIN_SONAR_L_A, PIN_SONAR_L_B, PIN_SONAR_R_A, PIN_SONAR_R_B};
+bool sonarAvoid = true;              // command "sonar off" = bench test without sonars (no obstacle stop!)
+int sonarCm[2] = {-1, -1};
+int sonarPin[2] = {-1, -1};          // which pin actually delivers data
+unsigned long sonarUpd[2] = {0, 0};
+
 // 4G (shared with the LTE task on core 0)
 QueueHandle_t cmdQueue;
 portMUX_TYPE teleMux = portMUX_INITIALIZER_UNLOCKED;
-char teleBuf[1000];
+char teleBuf[1100];
 volatile int lteStage = 0;           // 0 off, 1 booting, 2 network, 3 MQTT up
 volatile int lteCsq = -1;
 const char* lteName[] = {"off", "booting", "4G ok, no MQTT", "MQTT up"};
@@ -159,16 +293,84 @@ const int SPAN_US    = CAR_ESC ? 500 : 1000;
 int clampPct(int p) { return constrain(p, CAR_ESC ? -MAX_PCT : 0, MAX_PCT); }
 void setMotors(int l, int r) { motL.target = clampPct(l); motR.target = clampPct(r); }
 
-// 1% per 20 ms ramp, 300 ms at neutral before reversing
+// Called every 20 ms. Speed up slowly (rampUpMs per 1 %), slow down quickly (RAMP_DOWN_MS per 1 %),
+// target 0 = stop at once. Car ESC: REVERSE_PAUSE_MS at neutral before going the other way.
+int rampUpMs = RAMP_UP_MS;           // command "ramp <ms>"
+int dirL = MOTOR_L_DIR, dirR = MOTOR_R_DIR;   // command "dir <L> <R>" (1 or -1) to test live
 void stepMotor(Motor& m) {
-  if (millis() < m.neutralUntil) { m.esc.writeMicroseconds(NEUTRAL_US); return; }
   int before = m.cur;
-  if ((m.cur > 0 && m.target < 0) || (m.cur < 0 && m.target > 0)) {   // stop first
-    m.cur += (m.cur > 0) ? -1 : 1;
-  } else if (m.cur < m.target) m.cur++;
-  else if (m.cur > m.target) m.cur--;
-  if (before != 0 && m.cur == 0 && m.target != 0) m.neutralUntil = millis() + REVERSE_PAUSE_MS;
-  m.esc.writeMicroseconds(NEUTRAL_US + m.cur * SPAN_US / 100);
+  if (m.target == 0) {                                   // stop: at once (safety)
+    if (m.cur != 0) m.neutralUntil = millis() + REVERSE_PAUSE_MS;
+    m.cur = 0; m.acc = 0;
+    m.esc.writeMicroseconds(m.neutralUs);
+    return;
+  }
+  if (millis() < m.neutralUntil) { m.esc.writeMicroseconds(m.neutralUs); return; }
+  bool faster = (m.target > 0 && m.cur >= 0 && m.target > m.cur) || (m.target < 0 && m.cur <= 0 && m.target < m.cur);
+  m.acc += 20.0f / (faster ? max(rampUpMs, 1) : max(RAMP_DOWN_MS, 1));
+  while (m.acc >= 1 && m.cur != m.target) {
+    m.acc -= 1;
+    if ((m.cur > 0 && m.target < 0) || (m.cur < 0 && m.target > 0)) m.cur += (m.cur > 0) ? -1 : 1;  // stop first
+    else m.cur += (m.cur < m.target) ? 1 : -1;
+    if (m.cur == 0) break;
+  }
+  if (m.cur == m.target || m.acc > 5) m.acc = 0;
+  if (before != 0 && m.cur == 0) m.neutralUntil = millis() + REVERSE_PAUSE_MS;
+  int out = m.cur;                                   // start offset + trim (config.h), max stays MAX_PCT
+  if (out) {
+    int a = (m.startPct + abs(out) * (MAX_PCT - m.startPct) / MAX_PCT) * m.trimPct / 100;
+    out = out > 0 ? a : -a;
+  }
+  m.esc.writeMicroseconds(m.neutralUs + (CAR_ESC ? (&m == &motL ? dirL : dirR) : 1) * out * SPAN_US / 100);   // out = 0 -> exactly neutral
+}
+
+// ======================= sonars (FD07-3: 3-byte frame high, low, (high+low)&0xFF, distance in mm) =======================
+void sonarByte(int k, uint8_t b) {
+  FdParser& p = fp[k];
+  unsigned long now = millis();
+  if (now - p.lastByte > 20) p.len = 0;             // quiet gap = new frame
+  p.lastByte = now;
+  p.f[p.len++] = b;
+  if (p.len < 3) return;
+  if (((p.f[0] + p.f[1]) & 0xFF) != p.f[2]) { p.f[0] = p.f[1]; p.f[1] = p.f[2]; p.len = 2; return; }
+  p.len = 0;
+  int mm = (p.f[0] << 8) | p.f[1];
+  int s = k / 2;
+  sonarCm[s] = (mm == 0 || mm > 3000) ? SONAR_FAR : max(mm / 10, 3);
+  sonarUpd[s] = now;
+  if (sonarPin[s] != SW_PINS[k]) {
+    sonarPin[s] = SW_PINS[k];
+    Serial.printf("SONAR %s data on GPIO%d\n", s ? "R" : "L", sonarPin[s]);
+  }
+}
+void readSonars() {
+  if (!USE_SONAR) return;
+  for (int k = 0; k < 4; k++) while (sw[k].available()) sonarByte(k, sw[k].read());
+}
+int sonar(int s) {           // cm, or -1 if not sending
+  if (!USE_SONAR || sonarCm[s] < 0 || millis() - sonarUpd[s] > SONAR_STALE_MS) return -1;
+  return sonarCm[s];
+}
+
+// Obstacle check for any forward move. thr/turn in %, turn > 0 = right.
+void avoid(int& thr, int& turn) {
+  if (!USE_SONAR || !sonarAvoid || thr <= 0) return;
+  int l = sonar(0), r = sonar(1);
+  if (l < 0 || r < 0) {                                  // a sonar is not sending
+    if (mode == MANUAL) { action = "manual (sonar lost!)"; return; }   // you are watching: allowed
+    thr = 0; turn = 0; action = "stop: sonar lost"; return;
+  }
+  if (min(l, r) < SONAR_STOP_CM) {
+    thr = 0;
+    if (mode == MANUAL) { action = "obstacle ahead: forward blocked"; return; }
+    turn = (r >= l ? SONAR_TURN_PCT : -SONAR_TURN_PCT) * TURN_SIGN;    // turn toward the freer side
+    action = "obstacle: turning away";
+  } else if (mode != MANUAL) {
+    int rt = turn * TURN_SIGN;                           // real turn, + = right
+    if (l < SONAR_SIDE_CM && l <= r)  { rt = max(rt, 20);  action = "obstacle left: steering right"; }
+    else if (r < SONAR_SIDE_CM)       { rt = min(rt, -20); action = "obstacle right: steering left"; }
+    turn = rt * TURN_SIGN;
+  }
 }
 
 // ======================= I2C sensors =======================
@@ -206,7 +408,11 @@ void i2cDiag(bool all) {
   if (i2cList(true) == 0) Serial.println("  no device found");
   if (!all) return;
   // Skips: ESC pins (motors), USB 19/20, flash/PSRAM 26-37, strapping 0/3/45/46, UART0 43/44, GPS/4G 15-18.
-  const int pins[] = {1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 21, 38, 39, 40, 41, 47, 48};
+  const int pins[] = {1, 2, 4, 5, 6, 8, 9,
+#if !PI_LINK_UART
+                      10, 11,                                   // Pi UART pins when PI_LINK_UART 1
+#endif
+                      12, 13, 14, 21, 38, 39, 40, 41, 47, 48};
   const int np = sizeof(pins) / sizeof(pins[0]);
   Serial.println("Trying other SDA/SCL pairs (takes up to ~1 min; press RST afterwards)...");
   int hits = 0;
@@ -367,6 +573,8 @@ void piHandleLine(const char* s) {
   pi.tid = jLong(s, "tid", tid) ? tid : -1;
   if (!jFloat(s, "sz", pi.sz)) pi.sz = 0;
   if (!jFloat(s, "cf", pi.cf)) pi.cf = 0;
+  float fps = 0;
+  if (jFloat(s, "fps", fps) && fps >= 0) pi.fps = fps;   // missing: keep the last value
   piRxMs = millis();
   piRx++;
 }
@@ -381,6 +589,48 @@ const char* piState() {
   return piAlive() ? "ok" : "lost";
 }
 
+// ---- old simple Pi lines: "T,<offset>,<area>", "N", "G", "S" (pi_trash_follow.py) ----
+unsigned long pickRequestMs = 0;     // "G" arrived before any target line: start PICK once the link is up
+bool pickAllowedFromPi() { return mode == IDLE || mode == HOLD; }   // the Pi never takes over a trip / manual
+bool piV1Line(const char* s) {       // true = it was an old Pi line (handled)
+  static long v1seq = 0;
+  const char* st;
+  float brg = 0, sz = 0;
+  bool hasBrg = false;
+  if (s[0] == 'T' && s[1] == ',') {
+    char* e;
+    long off = strtol(s + 2, &e, 10);
+    if (e == s + 2 || *e != ',') { piBad++; return true; }
+    char* e2;
+    long area = strtol(e + 1, &e2, 10);
+    if (e2 == e + 1) { piBad++; return true; }
+    if (*e2 == ',') { float f = strtof(e2 + 1, nullptr); if (f >= 0 && f < 1000) pi.fps = f; }   // optional fps
+    off = constrain(off, -100L, 100L); area = constrain(area, 0L, 100L);
+    st = "ok"; hasBrg = true;
+    brg = off * PI_V1_HFOV / 200.0f;                // deg, + = right
+    sz  = sqrtf(area / 100.0f);                     // area % -> approx. box width / frame width
+  }
+  else if (s[0] == 'N' && (s[1] == 0 || s[1] == ',')) {
+    st = "none";
+    if (s[1] == ',') { float f = strtof(s + 2, nullptr); if (f >= 0 && f < 1000) pi.fps = f; }
+  }
+  else if (!strcmp(s, "S")) st = "stop";
+  else if (!strcmp(s, "G")) {
+    if (!PI_LINK_ENABLED) return true;
+    if (!pickAllowedFromPi()) { say("Pi G ignored (boat busy)"); return true; }
+    if (piAlive()) command("pick", "", ""); else pickRequestMs = millis();
+    return true;
+  }
+  else return false;
+  if (!PI_LINK_ENABLED) return true;
+  pi.seq = ++v1seq;
+  strcpy(pi.st, st);
+  pi.hasBrg = hasBrg; pi.brg = brg; pi.age = PI_V1_AGE_MS; pi.tid = -1; pi.sz = sz; pi.cf = 0;
+  piRxMs = millis();
+  piRx++;
+  return true;
+}
+
 void pushHeading() { hHist[hIdx] = heading; hTime[hIdx] = millis(); hIdx = (hIdx + 1) % HH; }
 float headingAgo(unsigned long ms) {             // compass heading about `ms` ago (nearest sample)
   unsigned long want = millis() - ms, bestD = 0xFFFFFFFFUL;
@@ -393,23 +643,34 @@ float headingAgo(unsigned long ms) {             // compass heading about `ms` a
   return best;
 }
 
-void readSerial() {
-  while (Serial.available()) {
-    char c = Serial.read();
+// One port: Pi lines (JSON / T,N,G,S) when it is the Pi port, typed text commands on any port.
+void readLines(Stream& port, LineReader& r, bool piPort) {
+  while (port.available()) {
+    char c = port.read();
     if (c == '\n' || c == '\r') {
-      if (lineLen && !lineOverflow) {
-        lineBuf[lineLen] = 0;
-        if (lineBuf[0] == '{') { if (PI_LINK_ENABLED) piHandleLine(lineBuf); }
-        else if (plainCommandLine(lineBuf)) textCommand(lineBuf);
-        else piBad++;                                   // echo / noise: ignored
+      if (r.len && !r.overflow) {
+        r.buf[r.len] = 0;
+        char* lineBuf = r.buf;
+        if (piPort && lineBuf[0] == '{') { if (PI_LINK_ENABLED) piHandleLine(lineBuf); }
+        else if (piPort && piV1Line(lineBuf)) {}        // old Pi lines T,.. / N / G / S
+        else if (plainCommandLine(lineBuf) && (!piPort || !PI_LINK_UART)) textCommand(lineBuf);  // typed commands: USB only
+        else if (piPort) piBad++;                       // echo / noise: ignored
       }
-      lineLen = 0;
-      lineOverflow = false;
+      r.len = 0;
+      r.overflow = false;
     }
-    else if (lineOverflow) {}                           // still inside a too-long line: ignore
-    else if (lineLen < (int)sizeof(lineBuf) - 1) lineBuf[lineLen++] = c;
-    else { lineLen = 0; lineOverflow = true; piBad++; } // never run the tail of a long line as a command
+    else if (r.overflow) {}                             // still inside a too-long line: ignore
+    else if (r.len < (int)sizeof(r.buf) - 1) r.buf[r.len++] = c;
+    else { r.len = 0; r.overflow = true; if (piPort) piBad++; }  // never run the tail of a long line as a command
   }
+}
+void readSerial() {
+#if PI_LINK_UART
+  readLines(Serial, usbIn, false);     // USB: Serial Monitor commands only
+  readLines(Serial0, piIn, true);      // jumper wires: the Pi
+#else
+  readLines(Serial, usbIn, true);      // USB: Pi + Serial Monitor
+#endif
 }
 
 // ======================= commands =======================
@@ -447,6 +708,40 @@ void command(const String& c0, const String& a1, const String& a2) {
   }
   else if (c == "speed") { cruisePct = constrain(a1.toInt(), 10, MAX_PCT); say("Auto speed " + String(cruisePct) + "%"); }
   else if (c == "wait")  { waitMin = constrain(a1.toInt(), 0, 30); say("Wait at B " + String(waitMin) + " min"); }
+  else if (c == "neutral") {           // bench: find each ESC's real stop point (props off!)
+    if (mode != IDLE && mode != HOLD) { say("neutral: only in IDLE / HOLD"); return; }
+    if (a1.length()) motL.neutralUs = constrain((int)a1.toInt(), NEUTRAL_US - 100, NEUTRAL_US + 100);
+    if (a2.length()) motR.neutralUs = constrain((int)a2.toInt(), NEUTRAL_US - 100, NEUTRAL_US + 100);
+    say("Neutral L " + String(motL.neutralUs) + " R " + String(motR.neutralUs) + " us (put in config.h)");
+  }
+  else if (c == "sonar") {             // "sonar off" for a bench test with the sonars unplugged, "sonar on" before water
+    String a = a1; a.toLowerCase();
+    sonarAvoid = !(a == "off" || a == "0");
+    say(String("Sonar obstacle stop ") + (sonarAvoid ? "ON" : "OFF (bench only!)"));
+  }
+  else if (c == "trim") {              // "trim 100 80": % power per motor (right motor faster -> lower the right)
+    if (a1.length()) motL.trimPct = constrain((int)a1.toInt(), 50, 100);
+    if (a2.length()) motR.trimPct = constrain((int)a2.toInt(), 50, 100);
+    say("Trim L " + String(motL.trimPct) + "% R " + String(motR.trimPct) + "% (put in config.h MOTOR_x_TRIM_PCT)");
+  }
+  else if (c == "dir") {              // "dir 1 1" normal, "dir -1 -1" both flipped, "dir 1 -1" right flipped
+    if (a1.length()) dirL = a1.toInt() < 0 ? -1 : 1;
+    if (a2.length()) dirR = a2.toInt() < 0 ? -1 : 1;
+    say("Motor dir L " + String(dirL) + " R " + String(dirR) + " (put in config.h MOTOR_L_DIR / MOTOR_R_DIR)");
+  }
+  else if (c == "ramp") {
+    rampUpMs = constrain((int)a1.toInt(), 0, 500);
+    say("Soft start " + String(rampUpMs) + " ms per 1% (0 to " + String(MAX_PCT) + "% in " + String(rampUpMs * MAX_PCT / 1000.0f, 1) + " s)");
+  }
+  else if (c == "pickspeed") {
+    pickPct = constrain((int)a1.toInt(), 5, MAX_PCT);
+    say("PICK speed " + String(pickPct) + "%");
+  }
+  else if (c == "fpsspeed") {
+    String a = a1; a.toLowerCase();
+    fpsSpeed = (a == "on" || a == "1");
+    say(String("PICK speed follows camera fps: ") + (fpsSpeed ? "ON" : "OFF"));
+  }
   else if (c == "i2c") { String a = a1; a.toLowerCase(); i2cDiag(a == "all"); }
   else if (c == "pick") {
     if (mode == CAL_HAND || mode == CAL_SPIN) return;
@@ -457,6 +752,14 @@ void command(const String& c0, const String& a1, const String& a2) {
     setMode(PICK); say("PICK: following Pi targets");
   }
   else if (c.length()) say("Unknown command: " + c);
+}
+
+// PICK speed now: base speed, scaled down when the camera detection is slow.
+int pickSpeedNow() {
+  int base = pickPct;
+  if (!fpsSpeed || pi.fps <= 0) return base;               // fps not reported: fixed speed
+  int p = (int)(base * min(1.0f, pi.fps / PICK_FPS_FULL) + 0.5f);
+  return constrain(p, min(PICK_MIN_PCT, base), base);
 }
 
 // ======================= control (20 Hz) =======================
@@ -538,13 +841,14 @@ void control() {
         pickErr = err;
         pickLastSeenMs = now;
         pickLastSz = pi.sz;
-        thr  = PICK_PCT;
-        turn = constrain((int)(KP_PICK * err), -PICK_PCT, PICK_PCT) * TURN_SIGN;
+        pickNowPct = pickSpeedNow();
+        thr  = pickNowPct;
+        turn = constrain((int)(KP_PICK * err), -pickNowPct, pickNowPct) * TURN_SIGN;
         if (fabs(err) > PICK_SPIN_ERR) thr = 0;          // big error: turn in place first
         action = "pick: steering";
       } else if (strcmp(pi.st, "none") == 0 && pickLastSeenMs && now - pickLastSeenMs < PICK_COAST_MS &&
                  pickLastSz >= PICK_COAST_SIZE) {
-        thr = PICK_PCT; turn = 0;                        // big target just left the view (under the bow): finish the scoop
+        thr = pickNowPct; turn = 0;                      // big target just left the view (under the bow): finish the scoop
         action = "pick: coasting into net";
       } else {
         action = strcmp(pi.st, "blocked") == 0 ? "pick: camera blocked, motors off"
@@ -557,6 +861,7 @@ void control() {
     default: break;   // IDLE, HOLD
   }
 
+  avoid(thr, turn);
   setMotors(thr + turn, thr - turn);
 }
 
@@ -571,7 +876,8 @@ void buildStatus(char* buf, size_t n) {
     "\"lte\":\"%s\",\"csq\":%d,"
     "\"home\":%s,\"hlat\":%.7f,\"hlon\":%.7f,\"tgt\":%s,\"tlat\":%.7f,\"tlon\":%.7f,"
     "\"dist\":%.1f,\"brg\":%.0f,\"wait\":%ld,\"waitMin\":%d,\"speed\":%d,\"l\":%d,\"r\":%d,\"up\":%lu,"
-    "\"pi\":\"%s\",\"pst\":\"%s\",\"pbrg\":%.1f,\"page\":%ld,\"perr\":%.0f,\"msg\":\"%s\"}",
+    "\"pi\":\"%s\",\"pst\":\"%s\",\"pbrg\":%.1f,\"page\":%ld,\"perr\":%.0f,\"sL\":%d,\"sR\":%d,"
+    "\"pfps\":%.1f,\"ppct\":%d,\"pnow\":%d,\"fpsOn\":%s,\"msg\":\"%s\"}",
     modeName[mode], action, fixOk() ? "true" : "false", gps.location.lat(), gps.location.lng(),
     (int)gps.satellites.value(), gps.hdop.hdop(), gps.speed.kmph(),
     heading, compassOk ? "true" : "false", compassCal ? "true" : "false", roll, pitch,
@@ -581,7 +887,7 @@ void buildStatus(char* buf, size_t n) {
     (mode == GO_B || mode == RETURN_A) ? distToGoal : -1.0f, bearingToGoal, waitLeft, waitMin, cruisePct,
     motL.cur, motR.cur, millis() / 1000,
     piState(), piRx ? pi.st : "none", pi.hasBrg ? pi.brg : 0.0f, piRx ? pi.age : -1L, pickErr,
-    lastMsg.c_str());
+    sonar(0), sonar(1), pi.fps, pickPct, pickSpeedNow(), fpsSpeed ? "true" : "false", lastMsg.c_str());
 }
 
 // ======================= Wi-Fi dashboard =======================
@@ -592,6 +898,9 @@ void handleCmd() {
   else if (c == "target") command(c, server.arg("lat"), server.arg("lon"));
   else if (c == "speed") command(c, server.arg("p"), "");
   else if (c == "wait") command(c, server.arg("m"), "");
+  else if (c == "pickspeed") command(c, server.arg("p"), "");
+  else if (c == "ramp") command(c, server.arg("ms"), "");
+  else if (c == "fpsspeed") command(c, server.arg("on"), "");
   else command(c, "", "");
   server.send(200, "text/plain", lastMsg);
 }
@@ -601,12 +910,14 @@ void handleStatus() {
   server.send(200, "application/json", buf);
 }
 void startWifi() {
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.print("Connecting to Wi-Fi");
-  unsigned long t = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t < 15000) { delay(500); Serial.print("."); }
-  if (WiFi.status() == WL_CONNECTED) {
+  if (strlen(WIFI_SSID)) {            // WIFI_SSID "" = hotspot only: skip the 15 s join attempt
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    Serial.print("Connecting to Wi-Fi");
+    unsigned long t = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t < 15000) { delay(500); Serial.print("."); }
+  }
+  if (strlen(WIFI_SSID) && WiFi.status() == WL_CONNECTED) {
     WiFi.localIP().toString().toCharArray(ipStr, sizeof ipStr);
     Serial.printf("\nDashboard: http://%s  or  http://%s.local\n", ipStr, MDNS_NAME);
   }
@@ -616,9 +927,10 @@ void startWifi() {
     WiFi.mode(strlen(WIFI_SSID) ? WIFI_AP_STA : WIFI_AP);
     WiFi.softAP(AP_SSID, AP_PASS);
     strcpy(ipStr, "192.168.4.1");
-    Serial.printf("\nHotspot not found. Join Wi-Fi \"%s\" (pass %s), open http://192.168.4.1\n", AP_SSID, AP_PASS);
+    Serial.printf("\nBoat hotspot on. Join Wi-Fi \"%s\" (pass %s), open http://192.168.4.1\n", AP_SSID, AP_PASS);
     if (strlen(WIFI_SSID)) { WiFi.begin(WIFI_SSID, WIFI_PASS); Serial.println("Still trying the hotspot every 30 s"); }
   }
+  WiFi.setSleep(false);              // no Wi-Fi power save: joystick commands arrive without ~100-300 ms delays
   if (MDNS.begin(MDNS_NAME)) MDNS.addService("http", "tcp", 80);   // http://riverguard-boat.local
   server.on("/", []() { server.send_P(200, "text/html", PAGE); });
   server.on("/cmd", handleCmd);
@@ -776,10 +1088,26 @@ void setup() {
   ESP32PWM::allocateTimer(0); ESP32PWM::allocateTimer(1);
   motL.esc.setPeriodHertz(50); motR.esc.setPeriodHertz(50);
   motL.esc.attach(PIN_ESC_LEFT, 1000, 2000); motR.esc.attach(PIN_ESC_RIGHT, 1000, 2000);
-  motL.esc.writeMicroseconds(NEUTRAL_US); motR.esc.writeMicroseconds(NEUTRAL_US);
+  motL.neutralUs = MOTOR_L_NEUTRAL_US ? MOTOR_L_NEUTRAL_US : NEUTRAL_US;
+  motR.neutralUs = MOTOR_R_NEUTRAL_US ? MOTOR_R_NEUTRAL_US : NEUTRAL_US;
+  motL.esc.writeMicroseconds(motL.neutralUs); motR.esc.writeMicroseconds(motR.neutralUs);
+  motL.startPct = MOTOR_L_START_PCT; motL.trimPct = constrain(MOTOR_L_TRIM_PCT, 50, 100);
+  motR.startPct = MOTOR_R_START_PCT; motR.trimPct = constrain(MOTOR_R_TRIM_PCT, 50, 100);
   unsigned long armStart = millis();
 
   Serial1.begin(9600, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
+#if PI_LINK_UART
+  Serial0.begin(PI_BAUD, SERIAL_8N1, PIN_PI_RX, PIN_PI_TX);
+  gpio_pullup_en((gpio_num_t)PIN_PI_RX);   // Pi unplugged: RX must not float (noise)
+  Serial.printf("Pi link: UART0 jumper wires, RX GPIO%d <- Pi TX, TX GPIO%d -> Pi RX, %d baud\n", PIN_PI_RX, PIN_PI_TX, PI_BAUD);
+#else
+  Serial.println("Pi link: native USB");
+#endif
+  if (USE_SONAR) {
+    for (int k = 0; k < 4; k++) sw[k].begin(9600, SWSERIAL_8N1, SW_PINS[k], -1, false);
+    Serial.printf("Sonars: front-left GPIO %d/%d, front-right GPIO %d/%d, stop < %d cm\n",
+                  PIN_SONAR_L_A, PIN_SONAR_L_B, PIN_SONAR_R_A, PIN_SONAR_R_B, SONAR_STOP_CM);
+  }
 
   Wire.begin(PIN_SDA, PIN_SCL, 100000);
   mpuOk = present(MPU_ADDR); inaOk = present(INA_ADDR);
@@ -812,15 +1140,21 @@ void loop() {
   while (Serial1.available()) gps.encode(Serial1.read());
   if (fixOk()) lastFixMs = millis();
   readSerial();
+  readSonars();
   char qc[100];
   while (xQueueReceive(cmdQueue, qc, 0) == pdTRUE) { Serial.printf("4G cmd: %s\n", qc); textCommand(qc); }
+  if (pickRequestMs) {                                 // Pi sent "G" before its first target line
+    if (!pickAllowedFromPi()) pickRequestMs = 0;
+    else if (piAlive()) { pickRequestMs = 0; command("pick", "", ""); }
+    else if (millis() - pickRequestMs > 10000) { pickRequestMs = 0; say("Pi G: no Pi lines for 10 s, PICK not started"); }
+  }
 
   static unsigned long lastCtl = 0, lastStep = 0, lastLog = 0, lastTele = 0, lastPiTele = 0;
   unsigned long now = millis();
   if (now - lastCtl >= 50) { lastCtl = now; readCompass(); pushHeading(); readMpu(); readIna(); control(); }
   if (PI_LINK_ENABLED && now - lastPiTele >= 1000) {   // one JSON line back to the Pi (stored with its recordings)
     lastPiTele = now;
-    Serial.printf("{\"src\":\"boat\",\"mode\":\"%s\",\"act\":\"%s\",\"hdg\":%.0f,\"cal\":%d,\"fix\":%d,\"l\":%d,\"r\":%d,"
+    PiPort.printf("{\"src\":\"boat\",\"mode\":\"%s\",\"act\":\"%s\",\"hdg\":%.0f,\"cal\":%d,\"fix\":%d,\"l\":%d,\"r\":%d,"
                   "\"v\":%.2f,\"pi\":\"%s\",\"pi_rx\":%lu,\"pi_bad\":%lu,\"pi_stale\":%lu,\"pi_seq\":%ld,\"perr\":%.0f,\"ip\":\"%s\"}\n",
                   modeName[mode], action, heading, compassCal ? 1 : 0, fixOk() ? 1 : 0, motL.cur, motR.cur, inaV,
                   piState(), (unsigned long)piRx, (unsigned long)piBad, (unsigned long)piStale, pi.seq, pickErr, ipStr);
@@ -834,8 +1168,8 @@ void loop() {
   }
   if (now - lastLog >= 500) {                          // debug line
     lastLog = now;
-    Serial.printf("[%s] fix:%d sats:%d hdg:%.0f | %.2fV %.2fA | L:%d%% R:%d%% | 4G:%s | Pi:%s %s | %s\n",
-                  modeName[mode], fixOk(), (int)gps.satellites.value(), heading, inaV, inaA, motL.cur, motR.cur, lteName[lteStage],
-                  piState(), piRx ? pi.st : "-", action);
+    Serial.printf("[%s] fix:%d sats:%d hdg:%.0f | %.2fV %.2fA | L:%d%% R:%d%% | sonar L:%d R:%d cm | 4G:%s | Pi:%s %s | %s\n",
+                  modeName[mode], fixOk(), (int)gps.satellites.value(), heading, inaV, inaA, motL.cur, motR.cur,
+                  sonar(0), sonar(1), lteName[lteStage], piState(), piRx ? pi.st : "-", action);
   }
 }

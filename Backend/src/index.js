@@ -55,11 +55,6 @@ app.use("/api/control", controlRouter);
 app.use("/api/telemetry", telemetryRouter);
 app.use("/api/stats", statsRouter);
 
-// Small public settings for the website.
-app.get("/api/config", (req, res) => {
-  res.json({ cameraUrl: process.env.CAMERA_URL || "" });
-});
-
 app.get("/", (req, res) => {
   res.json({
     message: "RiverGuard API is running",

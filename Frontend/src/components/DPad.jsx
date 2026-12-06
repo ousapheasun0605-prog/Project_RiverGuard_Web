@@ -1,26 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from "lucide-react";
+import { toLR } from "../lib/drive";
 
 // Up / down / left / right buttons + keyboard (W A S D / arrow keys).
 // Hold a button or key to drive. Two keys together (W + D) give a curve.
 // Calls onDrive(l, r) about 4 times a second while held, onRelease() when let go.
 // Firmware stops the motors by itself if no drive command arrives for 1 s.
 const SEND_MS = 250;
-const TURN = 0.7;
 
 const KEY_MAP = {
   ArrowUp: "f", KeyW: "f",
   ArrowDown: "b", KeyS: "b",
   ArrowLeft: "l", KeyA: "l",
   ArrowRight: "r", KeyD: "r",
-};
-
-const toLR = (dirs, power) => {
-  const y = (dirs.has("f") ? 1 : 0) - (dirs.has("b") ? 1 : 0);
-  const x = (dirs.has("r") ? TURN : 0) - (dirs.has("l") ? TURN : 0);
-  const l = Math.max(-1, Math.min(1, y + x));
-  const r = Math.max(-1, Math.min(1, y - x));
-  return [Math.round(l * power), Math.round(r * power)];
 };
 
 export default function DPad({ onDrive, onRelease, disabled, power = 100 }) {

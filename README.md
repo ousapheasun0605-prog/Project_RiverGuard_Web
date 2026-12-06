@@ -87,11 +87,3 @@ npm run dev                 # http://localhost:5173 (proxies /api and /ws to :50
 ## Team workflow
 
 Feature branches are merged into `develop` for integration and testing. Stable versions are merged into `main`. See `docs/branch-strategy.md`.
-
-## Pi camera stream
-
-1. Copy `pi/setup_camera.sh` to the Raspberry Pi and run `bash setup_camera.sh`. It installs MediaMTX as a service that starts on boot.
-2. Open `http://<pi-ip>:8889/cam` on the Mac to check the video.
-3. Paste that link in the dashboard Camera panel (pencil button), or set `CAMERA_URL` in `.env` for everyone.
-
-Only one program can use the Pi camera at a time, so stop the detection script while streaming (or have it read from MediaMTX's RTSP stream `rtsp://<pi-ip>:8554/cam`). Over 4G the Pi needs its own internet (USB dongle or pocket Wi-Fi) and the Mac must reach it, for example with Tailscale.

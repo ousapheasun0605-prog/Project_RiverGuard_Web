@@ -45,7 +45,6 @@ services:
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-riverguard-backend}
       BOAT_PROTOCOL: ${BOAT_PROTOCOL:-firmware}
       BOAT_TOPIC_PREFIX: ${BOAT_TOPIC_PREFIX:-riverguard-itc}
-      CAMERA_URL: ${CAMERA_URL:-}
       ADMIN_NAME: ${ADMIN_NAME:-Admin}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}

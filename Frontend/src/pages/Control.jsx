@@ -13,10 +13,11 @@ import {
 } from "lucide-react";
 
 import BoatMap from "../components/BoatMap";
-import DPad from "../components/DPad";
+import Joystick from "../components/Joystick";
+import GamePad from "../components/GamePad";
+import { LANDSCAPE_QUERY, useMediaQuery } from "../lib/drive";
 import { AttitudePanel } from "../components/SensorPanels";
 import LinkPanel from "../components/LinkPanel";
-import CameraPanel from "../components/CameraPanel";
 import { ActivityLog, ConnectionBadge } from "../components/LivePanels";
 import { useBoat } from "../lib/boat";
 
@@ -50,6 +51,7 @@ export default function Control() {
   const [speed, setSpeed] = useState(30);
   const [waitMin, setWaitMin] = useState(5);
   const [notice, setNotice] = useState(null);
+  const landscape = useMediaQuery(LANDSCAPE_QUERY);
 
   const flash = (text) => {
     setNotice(text);
@@ -109,6 +111,27 @@ export default function Control() {
           ? "disabled"
           : "not connected";
 
+  // Phone held sideways: only the game controller (rest of the page would widen the phone's viewport).
+  if (landscape) {
+    return (
+      <GamePad
+        onDrive={drive}
+        onRelease={release}
+        onStop={() => cmd("stop", {}, "STOP")}
+        disabled={!connected}
+        power={power}
+        setPower={setPower}
+        status={
+          !connected
+            ? "Not connected to the server"
+            : online
+              ? `${t.mode || "online"}${powerText && powerText !== "no INA219" ? " · " + powerText : ""}`
+              : "No telemetry from the boat"
+        }
+      />
+    );
+  }
+
   return (
     <div className="control-page">
       <div className="page-heading">
@@ -132,6 +155,45 @@ export default function Control() {
           Error: {lastError} (click to close)
         </div>
       )}
+
+      <section className="control-bottom">
+
+      <section className="panel telemetry-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Telemetry</h2>
+            <p>{t.msg ? `Boat says: ${t.msg}` : "Waiting for the boat"}</p>
+          </div>
+          <span className="panel-tag">
+            <Navigation size={13} /> {t.mode || "—"}
+          </span>
+        </div>
+        <div className="telemetry-grid">
+          <Stat label="Mode" value={t.mode || "—"} />
+          <Stat label="Action" value={t.act || "—"} />
+          <Stat label="GPS" value={t.fix ? `fix · ${t.sats} sats` : `no fix · ${t.sats ?? 0} sats`} warn={!t.fix} />
+          <Stat label="HDOP" value={fmt(t.hdop, 1)} />
+          <Stat label="Speed" value={fmt(t.spd, 1, " km/h")} />
+          <Stat label="Heading" value={fmt(t.hdg, 0, "°")} />
+          <Stat label="Compass" value={t.cmp ? (t.cal ? "OK, calibrated" : "not calibrated") : "missing"} warn={!t.cal} />
+          <Stat label={t.batP >= 0 ? "Battery" : "Power"} value={powerText} warn={lowBattery} />
+          <Stat label="Current" value={t.ina ? fmt(t.a, 2, " A") : "—"} />
+          <Stat label="4G" value={t.lte ? `${t.lte} · CSQ ${t.csq}` : "—"} />
+          <Stat label="Network" value={t.net ? [t.net, t.band, t.oper].filter(Boolean).join(" · ") : "—"} />
+          <Stat label="RSRP / SINR" value={t.net === "LTE" ? `${fmt(t.rsrp)} dBm / ${fmt(t.sinr)} dB` : "—"} />
+          <Stat label="Signal" value={signalLabel(t)} warn={t.net === "LTE" && t.rsrp < -100} />
+          <Stat label="To goal" value={t.dist >= 0 ? fmt(t.dist, 0, " m") : "—"} />
+          <Stat label="Motors L / R" value={t.l != null ? `${t.l} / ${t.r}` : "—"} />
+          <Stat label="Auto speed" value={t.speed != null ? `${t.speed}%` : "—"} />
+          <Stat label="Wait left" value={t.wait ? `${t.wait} s` : "—"} />
+          <Stat label="Roll / pitch" value={t.roll != null ? `${fmt(t.roll)}° / ${fmt(t.pitch)}°` : "—"} />
+          <Stat label="Pi detector" value={piText} warn={t.pi === "lost"} />
+          <Stat label="Pi frame age" value={t.pi === "ok" && t.page >= 0 ? `${t.page} ms` : "—"} warn={t.page > 800} />
+          <Stat label="Uptime" value={t.up != null ? `${Math.floor(t.up / 60)} min` : "—"} />
+        </div>
+      </section>
+      </section>
+
 
       <section className="control-grid">
         <article className="panel control-map-panel">
@@ -172,22 +234,15 @@ export default function Control() {
         </article>
 
         <aside className="control-side">
-          <div className="side-col">
-          <button type="button" className="estop-button" onClick={() => cmd("stop", {}, "STOP")}>
+          <button type="button" className="estop-button cs-stop" onClick={() => cmd("stop", {}, "STOP")}>
             <OctagonX size={26} />
             STOP
             <small>Esc key</small>
           </button>
 
-          <CameraPanel className="camera-compact" />
-          <AttitudePanel t={t} />
-          </div>
-
-          <div className="side-col">
-
-          <article className="panel control-card">
-            <h3>Manual drive <small>hold a button or W A S D</small></h3>
-            <DPad onDrive={drive} onRelease={release} disabled={!connected} power={power} />
+          <article className="panel control-card cs-drive">
+            <h3>Manual drive <small>drag the joystick or W A S D, let go = stop</small></h3>
+            {!landscape && <Joystick onDrive={drive} onRelease={release} disabled={!connected} power={power} />}
             <label className="range-row">
               <span>Power</span>
               <input type="range" min={10} max={100} step={5} value={power} onChange={(e) => setPower(Number(e.target.value))} />
@@ -195,7 +250,7 @@ export default function Control() {
             </label>
           </article>
 
-          <article className="panel control-card gps-card">
+          <article className="panel control-card gps-card cs-gps">
             <h3>GPS trip A → B → A</h3>
             <div className="gps-buttons">
               <button type="button" className="small-button secondary" onClick={() => cmd("home", {}, "Set home A here")} title="Set home A at the boat's position">
@@ -247,47 +302,9 @@ export default function Control() {
             </div>
           </article>
 
-          <LinkPanel telemetry={telemetry} />
-          </div>
+          <div className="cs-att"><AttitudePanel t={t} /></div>
+          <div className="cs-link"><LinkPanel telemetry={telemetry} /></div>
         </aside>
-      </section>
-
-      <section className="control-bottom">
-
-      <section className="panel telemetry-panel">
-        <div className="panel-heading">
-          <div>
-            <h2>Telemetry</h2>
-            <p>{t.msg ? `Boat says: ${t.msg}` : "Waiting for the boat"}</p>
-          </div>
-          <span className="panel-tag">
-            <Navigation size={13} /> {t.mode || "—"}
-          </span>
-        </div>
-        <div className="telemetry-grid">
-          <Stat label="Mode" value={t.mode || "—"} />
-          <Stat label="Action" value={t.act || "—"} />
-          <Stat label="GPS" value={t.fix ? `fix · ${t.sats} sats` : `no fix · ${t.sats ?? 0} sats`} warn={!t.fix} />
-          <Stat label="HDOP" value={fmt(t.hdop, 1)} />
-          <Stat label="Speed" value={fmt(t.spd, 1, " km/h")} />
-          <Stat label="Heading" value={fmt(t.hdg, 0, "°")} />
-          <Stat label="Compass" value={t.cmp ? (t.cal ? "OK, calibrated" : "not calibrated") : "missing"} warn={!t.cal} />
-          <Stat label={t.batP >= 0 ? "Battery" : "Power"} value={powerText} warn={lowBattery} />
-          <Stat label="Current" value={t.ina ? fmt(t.a, 2, " A") : "—"} />
-          <Stat label="4G" value={t.lte ? `${t.lte} · CSQ ${t.csq}` : "—"} />
-          <Stat label="Network" value={t.net ? [t.net, t.band, t.oper].filter(Boolean).join(" · ") : "—"} />
-          <Stat label="RSRP / SINR" value={t.net === "LTE" ? `${fmt(t.rsrp)} dBm / ${fmt(t.sinr)} dB` : "—"} />
-          <Stat label="Signal" value={signalLabel(t)} warn={t.net === "LTE" && t.rsrp < -100} />
-          <Stat label="To goal" value={t.dist >= 0 ? fmt(t.dist, 0, " m") : "—"} />
-          <Stat label="Motors L / R" value={t.l != null ? `${t.l} / ${t.r}` : "—"} />
-          <Stat label="Auto speed" value={t.speed != null ? `${t.speed}%` : "—"} />
-          <Stat label="Wait left" value={t.wait ? `${t.wait} s` : "—"} />
-          <Stat label="Roll / pitch" value={t.roll != null ? `${fmt(t.roll)}° / ${fmt(t.pitch)}°` : "—"} />
-          <Stat label="Pi detector" value={piText} warn={t.pi === "lost"} />
-          <Stat label="Pi frame age" value={t.pi === "ok" && t.page >= 0 ? `${t.page} ms` : "—"} warn={t.page > 800} />
-          <Stat label="Uptime" value={t.up != null ? `${Math.floor(t.up / 60)} min` : "—"} />
-        </div>
-      </section>
       </section>
 
       <ActivityLog />

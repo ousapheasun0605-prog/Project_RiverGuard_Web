@@ -231,42 +231,6 @@
   .main-nav { overflow-x: auto; scrollbar-width: none; }
 }
 
-/* camera */
-.camera-panel { margin-bottom: 16px; }
-.camera-actions { display: flex; gap: 6px; }
-.camera-form { display: flex; gap: 8px; margin-top: 12px; }
-.camera-form input {
-  flex: 1;
-  padding: 8px 10px;
-  border: 1px solid #dce7f0;
-  border-radius: 5px;
-  font: inherit;
-  font-size: 12px;
-}
-.camera-frame {
-  position: relative;
-  margin-top: 12px;
-  overflow: hidden;
-  border-radius: 6px;
-  background: #0f1d27;
-  aspect-ratio: 4 / 3;
-}
-.camera-frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
-.camera-empty {
-  display: flex;
-  height: 100%;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 20px;
-  color: #c8dceb;
-  font-size: 12px;
-  text-align: center;
-}
-.camera-empty strong { color: #fff; }
-.camera-compact { margin-bottom: 0; }
-
 /* ---------- compact Control page (fits one laptop screen) ---------- */
 .control-page .page-heading { margin-bottom: 10px; }
 .control-page .page-heading h1 { font-size: 22px; }
@@ -299,9 +263,6 @@
 .control-page .button-grid .small-button { padding: 6px 8px; font-size: 10.5px; }
 .control-page .input-row { margin-top: 6px; }
 .control-page .range-row { margin-top: 6px; }
-
-.control-page .camera-frame { margin-top: 8px; aspect-ratio: 16 / 9; }
-.control-page .camera-empty { gap: 4px; padding: 10px; font-size: 10px; }
 
 .joystick-pad { width: 140px; height: 140px; }
 .joystick-knob { width: 46px; height: 46px; }
@@ -336,10 +297,8 @@
 .control-bottom .telemetry-panel { margin-bottom: 0; }
 @media (max-width: 900px) { .control-bottom { grid-template-columns: 1fr; } }
 
-/* ---------- Control v3: D-pad, camera on the side, sensor panels ---------- */
+/* ---------- Control v3: D-pad, sensor panels ---------- */
 .control-page .control-grid { grid-template-columns: minmax(0, 1fr) 280px; }
-.control-page .control-side .camera-panel .panel-heading p { display: none; }
-.control-page .control-side .camera-frame { margin-top: 6px; }
 .control-card h3 small { margin-left: 6px; font-weight: 400; font-size: 9.5px; color: #8aa5b9; }
 
 .dpad { display: flex; justify-content: center; }
@@ -470,3 +429,97 @@
 
 /* PICK button + Raspberry Pi detector status (GPS trip card) */
 .gps-card .pick-status { display: flex; align-items: center; justify-content: center; font-size: 10px; color: #64849b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- Phone held sideways: full-screen game controller (GamePad.jsx) ---------- */
+.gamepad {
+  position: fixed; inset: 0; z-index: 2000;
+  display: grid;
+  grid-template-columns: 1.3fr minmax(170px, 1fr);
+  gap: 12px;
+  padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+           max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background: #0f1d27; color: #dbe9f4;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  overscroll-behavior: none;
+}
+.gamepad.disabled .gp-btn { opacity: 0.4; }
+.gp-side { display: flex; gap: 12px; min-height: 0; }
+.gp-left { flex-direction: column; }
+.gp-right { flex-direction: row; }
+.gp-btn {
+  flex: 1; min-height: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  border: 2px solid #2c4b62; border-radius: 18px;
+  background: #18303f; color: #9cc3e0;
+  font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
+  touch-action: none; cursor: pointer;
+  transition: background 0.08s, transform 0.08s;
+}
+.gp-btn.active { background: #2f7bb0; border-color: #6fb3e3; color: #fff; transform: scale(0.97); }
+.gp-mid {
+  display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: 10px;
+  min-width: 0; text-align: center;
+}
+.gp-status { font-size: 11px; color: #8fb0c8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gp-stop {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 16px 10px; border: 0; border-radius: 14px;
+  background: #c94a44; color: #fff; font: inherit; font-size: 20px; font-weight: 800; letter-spacing: 0.06em;
+  box-shadow: 0 4px 0 #8e2c28;
+}
+.gp-stop:active { transform: translateY(2px); box-shadow: 0 2px 0 #8e2c28; }
+.gp-lr { font-size: 12px; color: #8fb0c8; }
+.gp-lr strong { color: #fff; font-variant-numeric: tabular-nums; }
+.gp-power { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #8fb0c8; }
+.gp-power strong { color: #fff; }
+.gp-power input { width: 100%; touch-action: auto; }
+.gp-full {
+  align-self: center; display: flex; align-items: center; gap: 5px;
+  padding: 5px 10px; border: 1px solid #2c4b62; border-radius: 6px;
+  background: transparent; color: #8fb0c8; font: inherit; font-size: 11px;
+}
+/* Joystick in the phone gamepad: big, dark */
+.gp-stick { display: flex; align-items: center; justify-content: center; min-height: 0; }
+.gamepad .gp-joystick { gap: 8px; }
+.gamepad .gp-joystick .joystick-pad {
+  width: min(78vh, 48vw); height: min(78vh, 48vw);
+  border-color: #2c4b62; background: radial-gradient(circle, #1d3a4c 0%, #132733 100%);
+}
+.gamepad .gp-joystick .joystick-pad::before,
+.gamepad .gp-joystick .joystick-pad::after { background: #2c4b62; }
+.gamepad .gp-joystick .joystick-label { font-size: 11px; color: #6f93ad; }
+.gamepad .gp-joystick .joystick-knob { width: 34%; height: 34%; background: #2f7bb0; box-shadow: 0 4px 14px rgb(0 0 0 / 45%); }
+.gamepad .gp-joystick .joystick-knob.active { background: #6fb3e3; }
+.gamepad .gp-joystick .joystick-readout { color: #8fb0c8; }
+.gamepad .gp-joystick .joystick-readout strong { color: #fff; }
+.gamepad.disabled .gp-joystick { opacity: 0.45; }
+body.gamepad-open { overflow: hidden; }
+body.gamepad-open .topbar { display: none; }
+
+/* ---------- Control v7: telemetry on top; side = STOP / drive + GPS trip / compass + 4G ---------- */
+.control-page .control-bottom { margin-bottom: 10px; }
+.control-page .control-side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  grid-template-areas: "stop stop" "drive gps" "att link";
+  grid-template-rows: auto auto 1fr;
+  gap: 8px; align-items: stretch;
+}
+.control-page .cs-stop { grid-area: stop; }
+.control-page .cs-drive { grid-area: drive; }
+.control-page .cs-gps { grid-area: gps; }
+.control-page .cs-att { grid-area: att; }
+.control-page .cs-link { grid-area: link; }
+.control-page .cs-att, .control-page .cs-link { display: flex; min-width: 0; }
+.control-page .cs-att > *, .control-page .cs-link > * { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.control-page .cs-att .attitude-grid { flex: 1; align-items: center; }
+.control-page .cs-link .link-grid { flex: 1; align-content: center; }
+.control-page .cs-att .sensor-dial { width: 96px; height: 96px; }
+/* bigger GPS trip card */
+.control-page .cs-gps { display: flex; flex-direction: column; gap: 8px; }
+.control-page .cs-gps h3 { font-size: 13px; }
+.control-page .gps-card .small-button { padding: 8px 4px; font-size: 11.5px; }
+.control-page .cs-gps .gps-inputs, .control-page .cs-gps .gps-buttons.two { margin-top: 0; }
+@media (max-width: 640px) {
+  .control-page .control-side { grid-template-columns: 1fr; grid-template-areas: "stop" "drive" "gps" "att" "link"; }
+}

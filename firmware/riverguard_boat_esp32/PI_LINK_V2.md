@@ -68,3 +68,10 @@ Status JSON (dashboard + 4G) has the new fields `pi` (off / none / ok / lost), `
 - **`PI_BEARING_SIGN`, `CAM_YAW_OFFSET`, `KP_PICK`, `PICK_PCT` are first guesses.** Tune them on the bench and in calm water.
 - The old test sketch `RiverGuard_ML/pi/esp32_link_test/esp32_link_test.ino` speaks v1 and no longer matches.
 - The MQTT broker is public (anyone can send commands). Use a private broker before field use.
+
+## Old simple Pi lines also accepted (2026-12-03)
+
+The firmware also understands the lines from `pi_trash_follow.py`: `T,<offset -100..100>,<box area %>`, `N`, `G`, `S`.
+They are turned into the same message as v2 (`brg = offset × PI_V1_HFOV / 200`, `sz = √(area/100)`, age `PI_V1_AGE_MS`),
+so PICK, the 500 ms timeout, coasting into the net and the sonar override work the same. `G` starts PICK only from IDLE/HOLD
+(waits up to 10 s for the first `T`/`N` line). `S` → HOLD.

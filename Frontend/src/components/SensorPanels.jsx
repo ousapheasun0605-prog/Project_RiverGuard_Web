@@ -96,6 +96,15 @@ function LevelBlock({ t }) {
   );
 }
 
+// FD07-3 front sonars: sL / sR in cm, -1 = not sending, 300 = nothing in range. Red under 50 cm (boat stops).
+function SonarCell({ label, cm }) {
+  const v = num(cm);
+  const text = v === null ? "—" : v < 0 ? "No signal" : v >= 300 ? "Clear" : `${v} cm`;
+  return (
+    <div><span>{label}</span><strong className={v !== null && v < 50 ? "warn-text" : ""}>{text}</strong></div>
+  );
+}
+
 export function AttitudePanel({ t }) {
   return (
     <article className="panel sensor-panel">
@@ -114,6 +123,8 @@ export function AttitudePanel({ t }) {
         <div><span>MPU6050</span><strong className={t.mpu === false ? "warn-text" : ""}>{t.mpu === false ? "Missing" : t.mpu ? "OK" : "—"}</strong></div>
         <div><span>Temp (BMP180)</span><strong>{t.bmp && num(t.tC) !== null ? `${t.tC.toFixed(1)} °C` : "—"}</strong></div>
         <div><span>Pressure</span><strong>{t.bmp && num(t.hPa) !== null ? `${t.hPa.toFixed(1)} hPa` : "—"}</strong></div>
+        <SonarCell label="Sonar front-left" cm={t.sL} />
+        <SonarCell label="Sonar front-right" cm={t.sR} />
       </div>
     </article>
   );

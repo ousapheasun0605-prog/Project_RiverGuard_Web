@@ -7,6 +7,8 @@
 #   ./run.sh logs      follow backend logs
 #   ./run.sh status    show containers
 #   ./run.sh reset     stop and DELETE the database
+#   ./run.sh demo      add demo missions/analytics data (for screenshots)
+#   ./run.sh demo-clear  remove the demo data again
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -114,6 +116,12 @@ case "$cmd" in
   status|ps)
     need_docker
     docker compose --profile sim ps
+    ;;
+  demo|demo-clear)
+    need_docker
+    mode=add; [[ "$cmd" == "demo-clear" ]] && mode=clear
+    docker compose cp Backend/scripts/demo-data.js backend:/app/scripts/demo-data.js
+    docker compose exec backend node scripts/demo-data.js "$mode"
     ;;
   reset)
     need_docker

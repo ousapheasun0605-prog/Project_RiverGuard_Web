@@ -14,7 +14,6 @@ import {
 } from "lucide-react";
 
 import BoatMap from "../components/BoatMap";
-import CameraPanel from "../components/CameraPanel";
 import { ActivityLog, ConnectionBadge } from "../components/LivePanels";
 import api, { errorText } from "../lib/api";
 import { useBoat } from "../lib/boat";
@@ -299,8 +298,6 @@ export default function Dashboard() {
           )}
         </div>
       </section>
-
-      <CameraPanel />
 
       <ActivityLog title="Command activity" limit={10} />
     </div>
